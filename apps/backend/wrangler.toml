@@ -8,6 +8,7 @@ upload_source_maps = true
 
 [vars]
 AUTH_MODE = "oidc"
+CORS_ORIGIN = "https://agents-market.pages.dev,https://market.rowlandw3ai.shop"
 
 [observability]
 enabled = true
