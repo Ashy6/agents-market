@@ -42,6 +42,18 @@
 
 除健康检查、模型目录和公开 Agent 列表外，业务接口使用 `Authorization: Bearer <OIDC access token>`。生产环境验证 issuer、audience、签名和过期时间，并从签名 claim 派生用户、组织和角色。
 
+## 子 Agent 节点执行
+
+子 Agent 使用 `ProjectRoomAgent` 签发的短期内部令牌，令牌 audience 为 `workflow:{runId}`：
+
+- `POST /rooms/{roomId}/agents/{agentId}/execution-token`：owner/admin 提交 `workflowRunId`，为群内 Agent 签发 120 秒执行令牌。
+- `GET /internal/workflow-runs/{runId}/node-runs/ready`：列出可领取或租约已过期的最新节点 attempt。
+- `POST /internal/workflow-runs/{runId}/node-runs/{nodeRunId}/claim`：提交 `expectedVersion`，通过乐观锁领取节点。
+- `POST /internal/workflow-runs/{runId}/node-runs/{nodeRunId}/heartbeat`：提交最新 `expectedVersion` 续租。
+- `POST /internal/workflow-runs/{runId}/node-runs/{nodeRunId}/complete`：提交最新 `expectedVersion` 与 `output`；后端校验租约后保存输出并触发当前 Workflow 完成事件。
+
+版本冲突、租约过期或所有者不匹配统一返回 `409`，执行器必须重新读取状态，不能覆盖其他 Agent 的结果。
+
 ### CORS
 
 - 预检请求：任意路径的 `OPTIONS` 返回 `204`，并带上 CORS 相关响应头。

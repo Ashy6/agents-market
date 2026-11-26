@@ -15,10 +15,17 @@ import {
 import { routeAgentRequest } from "agents";
 import { getRoomAccess } from "./rooms/access";
 import {
+  claimNodeExecution,
+  completeNodeExecution,
+  heartbeatNodeExecution,
+  listReadyNodeExecutions,
+} from "./orchestration/execution-api";
+import {
   createProject,
   createProjectRoom,
   createWorkflowRun,
   getWorkflowRun,
+  issueAgentExecutionToken,
   listProjectRooms,
   listProjects,
   sendWorkflowEvent,
@@ -129,6 +136,19 @@ export default {
       }
     }
 
+    const executionTokenMatch = /^\/rooms\/([^/]+)\/agents\/([^/]+)\/execution-token$/.exec(pathname);
+    if (executionTokenMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return issueAgentExecutionToken(
+        request,
+        env,
+        auth,
+        decodeURIComponent(executionTokenMatch[1]),
+        decodeURIComponent(executionTokenMatch[2]),
+      );
+    }
+
     if (pathname.startsWith("/agent-rooms/")) {
       if (!env.ProjectRoomAgent || !env.DB) {
         return jsonResponse({ error: "ProjectRoomAgent and D1 bindings are required" }, { status: 503, headers: corsHeaders });
@@ -234,6 +254,36 @@ export default {
       try {
         const internal = await authenticateInternalToken(token, env, `workflow:${runId}`);
         return sendWorkflowEvent(request, env, { kind: "internal", subject: internal.subject }, runId);
+      } catch (error) {
+        return authenticationErrorResponse(error, corsHeaders);
+      }
+    }
+
+    const internalNodeExecutionMatch = /^\/internal\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/(claim|heartbeat|complete)$/.exec(pathname);
+    if (internalNodeExecutionMatch && request.method === "POST") {
+      const runId = decodeURIComponent(internalNodeExecutionMatch[1]);
+      const nodeRunId = decodeURIComponent(internalNodeExecutionMatch[2]);
+      const action = internalNodeExecutionMatch[3];
+      const token = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+      if (!token) return jsonResponse({ error: "Internal bearer token required" }, { status: 401, headers: corsHeaders });
+      try {
+        const internal = await authenticateInternalToken(token, env, `workflow:${runId}`);
+        if (action === "claim") return claimNodeExecution(request, env, internal.subject, runId, nodeRunId);
+        if (action === "heartbeat") return heartbeatNodeExecution(request, env, internal.subject, runId, nodeRunId);
+        return completeNodeExecution(request, env, internal.subject, runId, nodeRunId);
+      } catch (error) {
+        return authenticationErrorResponse(error, corsHeaders);
+      }
+    }
+
+    const internalReadyNodesMatch = /^\/internal\/workflow-runs\/([^/]+)\/node-runs\/ready$/.exec(pathname);
+    if (internalReadyNodesMatch && request.method === "GET") {
+      const runId = decodeURIComponent(internalReadyNodesMatch[1]);
+      const token = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+      if (!token) return jsonResponse({ error: "Internal bearer token required" }, { status: 401, headers: corsHeaders });
+      try {
+        const internal = await authenticateInternalToken(token, env, `workflow:${runId}`);
+        return listReadyNodeExecutions(env, internal.subject, runId);
       } catch (error) {
         return authenticationErrorResponse(error, corsHeaders);
       }

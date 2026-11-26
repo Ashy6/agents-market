@@ -172,6 +172,39 @@ export async function createWorkflowRun(
   return response({ id: runId, roomId, status: "queued" }, 202);
 }
 
+export async function issueAgentExecutionToken(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  roomId: string,
+  agentId: string,
+): Promise<Response> {
+  if (!env.DB || !env.ProjectRoomAgent) {
+    return response({ error: "D1 and ProjectRoomAgent bindings are required" }, 503);
+  }
+  const access = await getRoomAccess(env.DB, roomId, auth.userId);
+  if (!access || access.organizationId !== auth.organizationId) {
+    return response({ error: "Room not found" }, 404);
+  }
+  if (access.role !== "owner" && access.role !== "admin") {
+    return response({ error: "Only room owners or admins can issue Agent execution tokens" }, 403);
+  }
+  const body = await jsonObject(request);
+  const workflowRunId = typeof body?.workflowRunId === "string" ? body.workflowRunId.trim() : "";
+  if (!workflowRunId) return response({ error: "workflowRunId is required" }, 400);
+  const run = await env.DB.prepare(
+    `SELECT id FROM workflow_runs WHERE id = ?1 AND room_id = ?2 AND status IN ('queued', 'running', 'waiting_approval')`,
+  ).bind(workflowRunId, roomId).first<{ id: string }>();
+  if (!run) return response({ error: "Active Workflow run not found in this room" }, 404);
+  try {
+    const token = await env.ProjectRoomAgent.getByName(roomId)
+      .issueWorkflowEventToken(workflowRunId, agentId);
+    return response({ token, tokenType: "Bearer", expiresInSeconds: 120, workflowRunId, agentId }, 201);
+  } catch (error) {
+    return response({ error: error instanceof Error ? error.message : "Unable to issue Agent execution token" }, 400);
+  }
+}
+
 export async function sendWorkflowEvent(
   request: Request,
   env: Env,
@@ -209,6 +242,26 @@ export async function sendWorkflowEvent(
         ? (body.payload as Record<string, unknown>).reason
         : undefined,
     };
+  } else {
+    if (type.startsWith("node.completed:")) {
+      return response({ error: "Node completion must use the lease-protected execution endpoint" }, 403);
+    }
+    if (!/^review\.result:[^:]+:\d+$/.test(type)) {
+      return response({ error: "Unsupported internal Workflow event" }, 403);
+    }
+    const decision = payload && typeof payload === "object"
+      ? (payload as Record<string, unknown>).decision
+      : undefined;
+    if (decision !== "approved" && decision !== "rejected" && decision !== "needs_changes") {
+      return response({ error: "Review decision must be approved, rejected, or needs_changes" }, 400);
+    }
+    payload = {
+      decision,
+      actorId: actor.subject,
+      reason: typeof (body.payload as Record<string, unknown>).reason === "string"
+        ? (body.payload as Record<string, unknown>).reason
+        : undefined,
+    };
   }
   const instance = await env.PROJECT_WORKFLOW.get(runId);
   await instance.sendEvent({ type, payload });
@@ -232,9 +285,16 @@ export async function getWorkflowRun(
   if (!run) return response({ error: "Workflow run not found" }, 404);
   const [nodes, events] = await Promise.all([
     env.DB.prepare(
-      `SELECT node_key AS nodeKey, attempt, status, progress, error_json AS errorJson,
+      `SELECT id, node_key AS nodeKey, attempt, status, progress, version,
+              output_json AS outputJson, error_json AS errorJson,
+              lease_owner AS leaseOwner, lease_expires_at AS leaseExpiresAt,
               started_at AS startedAt, completed_at AS completedAt, updated_at AS updatedAt
-         FROM node_runs WHERE workflow_run_id = ?1 ORDER BY created_at ASC, attempt DESC`,
+         FROM node_runs
+        WHERE workflow_run_id = ?1
+          AND attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
+            WHERE latest.workflow_run_id = node_runs.workflow_run_id
+              AND latest.node_key = node_runs.node_key)
+        ORDER BY created_at ASC`,
     ).bind(runId).all(),
     env.DB.prepare(
       `SELECT sequence_no AS sequenceNo, event_type AS eventType, actor_type AS actorType,

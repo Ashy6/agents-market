@@ -28,7 +28,9 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     await this.env.DB.prepare(
       `UPDATE node_runs
           SET status = ?1, progress = ?2, version = version + 1, updated_at = ?3,
-              completed_at = CASE WHEN ?1 = 'succeeded' THEN ?3 ELSE completed_at END
+              completed_at = CASE WHEN ?1 = 'succeeded' THEN ?3 ELSE completed_at END,
+              lease_owner = CASE WHEN ?1 IN ('succeeded', 'failed', 'rejected', 'cancelled') THEN NULL ELSE lease_owner END,
+              lease_expires_at = CASE WHEN ?1 IN ('succeeded', 'failed', 'rejected', 'cancelled') THEN NULL ELSE lease_expires_at END
         WHERE workflow_run_id = ?4 AND node_key = ?5
           AND attempt = (SELECT MAX(attempt) FROM node_runs WHERE workflow_run_id = ?4 AND node_key = ?5)`,
     ).bind(status, progress, now, runId, nodeKey).run();

@@ -29,7 +29,7 @@ it('loads models and sends a completion using the entered key', async () => {
   vi.stubGlobal('fetch', fetchMock)
   render(<DeveloperConsole />)
   fireEvent.click(screen.getByRole('button', { name: '真实网关' }))
-  fireEvent.change(screen.getByLabelText('网关 API Key'), { target: { value: 'test-key' } })
+  fireEvent.change(screen.getByLabelText('平台网关访问密钥'), { target: { value: 'test-key' } })
   fireEvent.click(screen.getByRole('button', { name: '加载模型' }))
   await screen.findByRole('option', { name: /gpt-4o-mini/ })
   fireEvent.click(screen.getByRole('button', { name: '发送请求' }))

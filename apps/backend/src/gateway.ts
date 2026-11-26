@@ -178,7 +178,11 @@ export async function handleGateway(request: Request, env: Env, path: string): P
   const candidate = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!candidate || !(await matchesKey(candidate, secret))) {
     headers.set("www-authenticate", "Bearer");
-    return error(401, "invalid_api_key", "A valid Bearer API key is required.");
+    return error(
+      401,
+      "invalid_api_key",
+      "Invalid gateway access key. Use GATEWAY_BOOTSTRAP_KEY, not an OpenAI, DeepSeek, or Volcengine API key.",
+    );
   }
 
   const models = listGatewayModels(env);

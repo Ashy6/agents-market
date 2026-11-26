@@ -5,7 +5,16 @@ type Agent = { id: string; name: string; modelId: string; category?: string }
 type Project = { id: string; name: string }
 type Room = { id: string; name: string; socketPath?: string }
 type WorkflowNode = { key: string; name: string; kind: string; parallelGroup?: string }
-type NodeRun = { nodeKey: string; status: string; progress: number }
+type NodeRun = {
+  id: string
+  nodeKey: string
+  attempt: number
+  status: string
+  progress: number
+  version: number
+  leaseOwner?: string | null
+  leaseExpiresAt?: string | null
+}
 type RoomMessage = { type: string; [key: string]: unknown }
 
 const statusColor: Record<string, string> = {
@@ -40,6 +49,7 @@ export default function Workspace() {
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<RoomMessage[]>([])
   const [error, setError] = useState('')
+  const [socketStatus, setSocketStatus] = useState<'disconnected' | 'connecting' | 'open' | 'error'>('disconnected')
   const socketRef = useRef<WebSocket | null>(null)
 
   const runByKey = useMemo(() => new Map(nodeRuns.map((node) => [node.nodeKey, node])), [nodeRuns])
@@ -83,6 +93,7 @@ export default function Workspace() {
 
   useEffect(() => {
     socketRef.current?.close()
+    setSocketStatus(roomId ? 'connecting' : 'disconnected')
     if (!roomId) return
     let cancelled = false
     void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/socket-token`, { method: 'POST' })
@@ -97,10 +108,12 @@ export default function Workspace() {
         socketUrl.protocol = backend.protocol === 'https:' ? 'wss:' : 'ws:'
         socketUrl.searchParams.set('socket_token', token)
         const socket = new WebSocket(socketUrl)
+        socket.onopen = () => setSocketStatus('open')
         socket.onmessage = (event) => {
           try { setMessages((current) => [...current, JSON.parse(event.data) as RoomMessage]) } catch { /* ignore malformed */ }
         }
-        socket.onerror = () => setError('群聊 WebSocket 连接失败')
+        socket.onerror = () => { setSocketStatus('error'); setError('群聊 WebSocket 连接失败') }
+        socket.onclose = () => setSocketStatus((current) => current === 'error' ? current : 'disconnected')
         socketRef.current = socket
       })
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '群聊连接失败'))
@@ -163,7 +176,11 @@ export default function Workspace() {
 
   const sendMessage = () => {
     const text = input.trim()
-    if (!text || socketRef.current?.readyState !== WebSocket.OPEN) return
+    if (!text) return
+    if (socketRef.current?.readyState !== WebSocket.OPEN) {
+      setError('群聊尚未连接，请等待连接成功后重试')
+      return
+    }
     socketRef.current.send(JSON.stringify({
       type: 'user-message',
       messageId: crypto.randomUUID(),
@@ -223,8 +240,9 @@ export default function Workspace() {
               <option value="all">@all</option>{agents.filter((agent) => selectedAgents.includes(agent.id)).map((agent) => <option key={agent.id} value={agent.id}>@{agent.name}</option>)}
             </select>
             <input value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') sendMessage() }} placeholder="输入消息，仅被 @ 的 Agent 会进入发言队列" className="flex-1 border rounded px-3 py-2" />
-            <button onClick={sendMessage} className="bg-blue-600 text-white rounded px-4">发送</button>
+            <button onClick={sendMessage} disabled={socketStatus !== 'open' || !input.trim()} className="bg-blue-600 text-white rounded px-4 disabled:opacity-40">发送</button>
           </div>
+          <div className="border-t bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500">群聊连接：{socketStatus}</div>
         </section>
         <section className="bg-slate-50 p-4 overflow-auto">
           <div className="flex items-center gap-4 mb-4">
@@ -239,9 +257,10 @@ export default function Workspace() {
               return <div key={node.key} className="relative rounded-xl border bg-white p-4 shadow-sm">
                 <div className="flex items-center gap-3">
                   <span className="w-7 h-7 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs">{index + 1}</span>
-                  <div><div className="font-medium">{node.name}</div><div className="text-xs text-slate-500">{node.kind}{node.parallelGroup ? ` · 并行组 ${node.parallelGroup}` : ''}</div></div>
+                  <div><div className="font-medium">{node.name}</div><div className="text-xs text-slate-500">{node.kind}{node.parallelGroup ? ` · 并行组 ${node.parallelGroup}` : ''}{run ? ` · 第 ${run.attempt} 次 · v${run.version}` : ''}</div></div>
                   <span className={`ml-auto rounded-full px-2 py-1 text-xs ${statusColor[status] || statusColor.pending}`}>{status} {run ? `${run.progress}%` : ''}</span>
                 </div>
+                {run?.leaseOwner && <div className="mt-2 rounded bg-blue-50 px-2 py-1 text-xs text-blue-800">执行锁：{run.leaseOwner} · 到期 {run.leaseExpiresAt ? new Date(run.leaseExpiresAt).toLocaleTimeString() : '未知'}</div>}
                 {node.kind === 'approval' && status === 'blocked' && <div className="mt-3 flex gap-2 justify-end">
                   <button onClick={() => void decide(node.key, 'rejected')} className="text-sm border border-red-300 text-red-700 rounded px-3 py-1">打回</button>
                   <button onClick={() => void decide(node.key, 'approved')} className="text-sm bg-emerald-600 text-white rounded px-3 py-1">批准</button>

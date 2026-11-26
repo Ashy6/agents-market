@@ -218,10 +218,13 @@ export default function DeveloperConsole() {
           <p className="mb-5 rounded-lg bg-teal-50 px-4 py-3 text-sm text-teal-900">演示模式使用固定示例响应与用量，不发送模型请求。</p>
         ) : (
           <form className={`${card} mb-5`} onSubmit={event => { event.preventDefault(); void loadModels() }}>
-            <label htmlFor="gateway-key" className="text-sm font-semibold">网关 API Key</label>
+            <label htmlFor="gateway-key" className="text-sm font-semibold">平台网关访问密钥</label>
+            <p className="mt-1 text-xs text-slate-500">
+              填写 Worker 的 GATEWAY_BOOTSTRAP_KEY；不要填写 OpenAI、DeepSeek 或火山方舟 API Key。
+            </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <input id="gateway-key" type="password" autoComplete="off" disabled={busy} value={key}
-                className={`${field} mt-0 min-w-48 flex-1`} placeholder="输入 Worker 的 GATEWAY_BOOTSTRAP_KEY"
+                className={`${field} mt-0 min-w-48 flex-1`} placeholder="GATEWAY_BOOTSTRAP_KEY（不是模型供应商密钥）"
                 onChange={event => { setKey(event.target.value); setLoaded(false); setModels([]); setModel(''); setResult(null); setError('') }} />
               <button className={button} disabled={busy || !key.trim()}>加载模型</button>
             </div>

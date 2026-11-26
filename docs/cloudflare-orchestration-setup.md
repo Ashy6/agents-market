@@ -16,7 +16,8 @@
 
 - 创建工作流时必须提交 `requirement`，最多 20,000 字符；原始需求写入 PRD 节点的不可变执行输入。
 - Workflow 已负责 PRD、两次甲方审批、方案轮询、前后端并行、联调、交付轮询和最终验收，并支持最多 5 次打回。
-- Agent 执行结果通过带 audience 的短期内部令牌提交到 `/internal/workflow-runs/{runId}/events`。浏览器用户只能提交审批/驳回，不能伪造 Agent 完成事件。
+- owner/admin 通过 `/rooms/{roomId}/agents/{agentId}/execution-token` 为群内 Agent 签发 120 秒、audience 绑定当前 Workflow 的执行令牌。Agent 先读取 `/internal/workflow-runs/{runId}/node-runs/ready`，再通过 `.../{nodeRunId}/claim` 领取节点，执行中调用 `.../heartbeat` 续租，最后调用 `.../complete` 提交输出。领取、续租和提交都校验节点版本、租约所有者、过期时间及群聊成员身份。
+- 通用 `/internal/workflow-runs/{runId}/events` 保留给审批轮询等受信内部事件；浏览器用户只能提交甲方审批/驳回，不能伪造 Agent 完成事件。
 - 仓库目前没有默认把需求和上游制品自动发送给第三方模型。启用自动执行器前，必须明确允许的数据分类、模型提供商、脱敏规则、预算和超时；否则 Workflow 会安全地停在 `ready` 状态等待受信执行器。
 
 生产环境不要使用 `database_id = "local"`。`env.local` 只用于 `wrangler dev --env local` 和本地迁移。
@@ -24,6 +25,7 @@
 ## 并发规则
 
 - 抢占任务使用 `node_runs.version` 的乐观锁，加 `lease_owner` / `lease_expires_at` 租约；更新影响行数不是 1 即视为抢占失败。
+- 节点输出先在持有有效租约的前提下写入 D1，再向 Workflow 发送与当前 `node.ready` 后缀绑定的完成事件；Workflow 进入终态时清理租约。
 - 工具调用必须带唯一 `idempotency_key`，重试前先读取 `tool_executions`。
 - Agent 输出不直接覆盖制品，始终创建新版本并记录 `content_hash`。
 - `workflow_events` 是只追加事件流；百分比是节点权重计算结果，不允许由 Agent 自报。
