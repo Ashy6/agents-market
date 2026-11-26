@@ -16,6 +16,15 @@ const COMPLETION_FIELDS = new Set([
   "model", "messages", "stream", "temperature", "max_tokens", "max_completion_tokens",
 ]);
 
+export type GatewayExecutionContext = {
+  source: "workflow" | "review" | "chat";
+  workflowRunId?: string;
+  nodeRunId?: string;
+  roomId?: string;
+  agentId?: string;
+  executionAttemptId?: string;
+};
+
 function monthStart(): string {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
@@ -148,7 +157,12 @@ function listGatewayModels(env: Env) {
   });
 }
 
-export async function handleGateway(request: Request, env: Env, path: string): Promise<Response> {
+export async function handleGateway(
+  request: Request,
+  env: Env,
+  path: string,
+  executionContext?: GatewayExecutionContext,
+): Promise<Response> {
   const requestId = crypto.randomUUID();
   const headers = new Headers(getCorsHeaders(request, env));
   headers.set("x-request-id", requestId);
@@ -326,14 +340,21 @@ export async function handleGateway(request: Request, env: Env, path: string): P
       await env.DB.prepare(
         `INSERT INTO gateway_usage_events
           (id, request_id, model_id, provider, input_tokens, output_tokens, total_tokens,
-           estimated_cost_microusd, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+           estimated_cost_microusd, created_at, source, workflow_run_id, node_run_id,
+           room_id, agent_id, execution_attempt_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(request_id) DO NOTHING`,
       ).bind(
         crypto.randomUUID(), requestId, modelId, selectedModel.provider,
         usage.prompt_tokens, usage.completion_tokens, usage.total_tokens,
         estimateCostMicrousd(price, usage.prompt_tokens, usage.completion_tokens),
         new Date().toISOString(),
+        executionContext?.source ?? null,
+        executionContext?.workflowRunId ?? null,
+        executionContext?.nodeRunId ?? null,
+        executionContext?.roomId ?? null,
+        executionContext?.agentId ?? null,
+        executionContext?.executionAttemptId ?? null,
       ).run();
     }
 

@@ -15,11 +15,19 @@ export type ExecutionAuditItem = {
   modelId: string;
   inputCharacters: number;
   outputCharacters: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  estimatedCostUsd: number | null;
   errorCode: string | null;
   errorMessage: string | null;
   startedAt: string;
   completedAt: string | null;
   durationMs: number | null;
+};
+
+type ExecutionAuditRow = Omit<ExecutionAuditItem, "source" | "durationMs" | "estimatedCostUsd"> & {
+  estimatedCostMicrousd: number | null;
 };
 
 export function summarizeExecutionAudit(items: ExecutionAuditItem[]) {
@@ -28,10 +36,14 @@ export function summarizeExecutionAudit(items: ExecutionAuditItem[]) {
   const models = new Set<string>();
   let completedDuration = 0;
   let completedCount = 0;
+  let totalTokens = 0;
+  let estimatedCostMicrousd = 0;
   for (const item of items) {
     byStatus[item.status] += 1;
     if (item.agentId) agents.add(item.agentId);
     models.add(`${item.provider}:${item.modelId}`);
+    totalTokens += item.totalTokens ?? 0;
+    estimatedCostMicrousd += Math.round((item.estimatedCostUsd ?? 0) * 1_000_000);
     if (item.durationMs !== null) {
       completedDuration += item.durationMs;
       completedCount += 1;
@@ -43,6 +55,8 @@ export function summarizeExecutionAudit(items: ExecutionAuditItem[]) {
     agentCount: agents.size,
     modelCount: models.size,
     averageDurationMs: completedCount ? Math.round(completedDuration / completedCount) : null,
+    totalTokens,
+    estimatedCostUsd: estimatedCostMicrousd / 1_000_000,
   };
 }
 
@@ -78,6 +92,9 @@ export async function getExecutionAudit(
               node.node_key AS nodeKey, attempt.provider, attempt.model_id AS modelId,
               attempt.input_characters AS inputCharacters,
               attempt.output_characters AS outputCharacters,
+              usage.input_tokens AS inputTokens, usage.output_tokens AS outputTokens,
+              usage.total_tokens AS totalTokens,
+              usage.estimated_cost_microusd AS estimatedCostMicrousd,
               attempt.error_code AS errorCode, attempt.error_message AS errorMessage,
               attempt.started_at AS startedAt, attempt.completed_at AS completedAt
          FROM agent_execution_attempts attempt
@@ -85,23 +102,28 @@ export async function getExecutionAudit(
          LEFT JOIN workflow_node_assignments assignment
            ON assignment.workflow_run_id = node.workflow_run_id AND assignment.node_key = node.node_key
          LEFT JOIN agents agent ON agent.id = assignment.agent_id
+         LEFT JOIN gateway_usage_events usage ON usage.execution_attempt_id = attempt.id
         WHERE node.workflow_run_id = ?1
         ORDER BY attempt.started_at DESC LIMIT 100`,
-    ).bind(workflowRunId).all<Omit<ExecutionAuditItem, "source" | "durationMs">>(),
+    ).bind(workflowRunId).all<ExecutionAuditRow>(),
     env.DB.prepare(
       `SELECT attempt.id, attempt.status, attempt.agent_id AS agentId,
               COALESCE(agent.name, attempt.agent_id) AS agentName, NULL AS nodeKey,
               attempt.provider, attempt.model_id AS modelId,
               attempt.input_characters AS inputCharacters,
               attempt.output_characters AS outputCharacters,
+              usage.input_tokens AS inputTokens, usage.output_tokens AS outputTokens,
+              usage.total_tokens AS totalTokens,
+              usage.estimated_cost_microusd AS estimatedCostMicrousd,
               attempt.error_code AS errorCode, attempt.error_message AS errorMessage,
               attempt.started_at AS startedAt, attempt.completed_at AS completedAt
          FROM room_agent_execution_attempts attempt
          LEFT JOIN agents agent ON agent.id = attempt.agent_id
+         LEFT JOIN gateway_usage_events usage ON usage.execution_attempt_id = attempt.id
         WHERE attempt.room_id = ?1
           AND attempt.started_at >= (SELECT created_at FROM workflow_runs WHERE id = ?2)
         ORDER BY attempt.started_at DESC LIMIT 100`,
-    ).bind(run.roomId, workflowRunId).all<Omit<ExecutionAuditItem, "source" | "durationMs">>(),
+    ).bind(run.roomId, workflowRunId).all<ExecutionAuditRow>(),
   ]);
 
   const items: ExecutionAuditItem[] = [
@@ -111,9 +133,16 @@ export async function getExecutionAudit(
     ...item,
     inputCharacters: Number(item.inputCharacters),
     outputCharacters: Number(item.outputCharacters),
+    inputTokens: item.inputTokens === null ? null : Number(item.inputTokens),
+    outputTokens: item.outputTokens === null ? null : Number(item.outputTokens),
+    totalTokens: item.totalTokens === null ? null : Number(item.totalTokens),
+    estimatedCostUsd: item.estimatedCostMicrousd === null
+      ? null
+      : Number(item.estimatedCostMicrousd) / 1_000_000,
     errorMessage: safeError(item.errorMessage),
     durationMs: durationMs(item.startedAt, item.completedAt),
-  })).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 100);
+  })).map(({ estimatedCostMicrousd: _estimatedCostMicrousd, ...item }) => item)
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 100);
 
   return Response.json({ summary: summarizeExecutionAudit(items), items }, {
     headers: { "Cache-Control": "private, no-store" },

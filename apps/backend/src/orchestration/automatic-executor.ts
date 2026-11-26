@@ -332,6 +332,14 @@ async function executeCandidate(
       }),
       env,
       "/v1/chat/completions",
+      {
+        source: "workflow",
+        workflowRunId: candidate.runId,
+        nodeRunId: candidate.nodeRunId,
+        roomId: candidate.roomId,
+        agentId: candidate.agentId,
+        executionAttemptId: attemptId,
+      },
     );
     const gateway = await gatewayResponse.json<GatewayBody>();
     const text = gateway.choices?.[0]?.message?.content;
@@ -465,6 +473,14 @@ async function executeReviewCandidate(
       }),
       env,
       "/v1/chat/completions",
+      {
+        source: "review",
+        workflowRunId: candidate.runId,
+        nodeRunId: candidate.nodeRunId,
+        roomId: candidate.roomId,
+        agentId: candidate.agentId,
+        executionAttemptId: attemptId,
+      },
     );
     const gateway = await gatewayResponse.json<GatewayBody>();
     const text = gateway.choices?.[0]?.message?.content;

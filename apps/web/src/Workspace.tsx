@@ -37,6 +37,8 @@ type ExecutionAudit = {
     agentCount: number
     modelCount: number
     averageDurationMs: number | null
+    totalTokens: number
+    estimatedCostUsd: number
   }
   items: Array<{
     id: string
@@ -49,6 +51,10 @@ type ExecutionAudit = {
     modelId: string
     inputCharacters: number
     outputCharacters: number
+    inputTokens: number | null
+    outputTokens: number | null
+    totalTokens: number | null
+    estimatedCostUsd: number | null
     errorCode: string | null
     errorMessage: string | null
     startedAt: string
@@ -509,16 +515,17 @@ export default function Workspace() {
               <h3 className="font-medium">Agent 执行审计</h3>
               <span className="text-xs text-slate-500">仅统计当前工作流及启动后的群聊执行</span>
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-6">
               <div className="rounded-lg bg-slate-50 p-2"><div className="text-[10px] text-slate-500">总执行</div><div className="text-lg font-semibold tabular-nums">{executionAudit.summary.total}</div></div>
               <div className="rounded-lg bg-emerald-50 p-2"><div className="text-[10px] text-emerald-700">成功</div><div className="text-lg font-semibold tabular-nums text-emerald-800">{executionAudit.summary.byStatus.succeeded}</div></div>
               <div className="rounded-lg bg-red-50 p-2"><div className="text-[10px] text-red-700">失败</div><div className="text-lg font-semibold tabular-nums text-red-800">{executionAudit.summary.byStatus.failed}</div></div>
               <div className="rounded-lg bg-blue-50 p-2"><div className="text-[10px] text-blue-700">执行中</div><div className="text-lg font-semibold tabular-nums text-blue-800">{executionAudit.summary.byStatus.running}</div></div>
               <div className="rounded-lg bg-violet-50 p-2"><div className="text-[10px] text-violet-700">Agent / 模型</div><div className="text-lg font-semibold tabular-nums text-violet-800">{executionAudit.summary.agentCount} / {executionAudit.summary.modelCount}</div></div>
+              <div className="rounded-lg bg-cyan-50 p-2"><div className="text-[10px] text-cyan-700">Token / 费用</div><div className="text-sm font-semibold tabular-nums text-cyan-800">{executionAudit.summary.totalTokens.toLocaleString()} / ${executionAudit.summary.estimatedCostUsd.toFixed(4)}</div></div>
             </div>
             <div className="mt-3 max-h-56 overflow-auto rounded-lg border">
               {executionAudit.items.length === 0 ? <div className="p-3 text-xs text-slate-400">尚无自动执行记录。自动执行保持关闭时，这里不会产生模型调用。</div> : <table className="w-full min-w-[720px] text-left text-xs">
-                <thead className="sticky top-0 bg-slate-50 text-slate-500"><tr><th className="p-2">时间</th><th className="p-2">来源</th><th className="p-2">Agent / 节点</th><th className="p-2">模型</th><th className="p-2">状态</th><th className="p-2">耗时</th><th className="p-2">输入 / 输出字符</th></tr></thead>
+                <thead className="sticky top-0 bg-slate-50 text-slate-500"><tr><th className="p-2">时间</th><th className="p-2">来源</th><th className="p-2">Agent / 节点</th><th className="p-2">模型</th><th className="p-2">状态</th><th className="p-2">耗时</th><th className="p-2">Token / 费用</th></tr></thead>
                 <tbody>{executionAudit.items.map((attempt) => <tr key={attempt.id} className="border-t align-top">
                   <td className="p-2 whitespace-nowrap">{new Date(attempt.startedAt).toLocaleString()}</td>
                   <td className="p-2">{attempt.source === 'workflow' ? '工作流' : '群聊'}</td>
@@ -526,11 +533,11 @@ export default function Workspace() {
                   <td className="p-2"><div>{attempt.modelId}</div><div className="text-[10px] text-slate-500">{attempt.provider}</div></td>
                   <td className="p-2"><span className={`rounded-full px-2 py-0.5 ${attempt.status === 'succeeded' ? 'bg-emerald-100 text-emerald-800' : attempt.status === 'failed' ? 'bg-red-100 text-red-800' : 'bg-blue-100 text-blue-800'}`}>{attempt.status}</span>{attempt.errorCode && <div title={attempt.errorMessage || ''} className="mt-1 max-w-44 truncate text-[10px] text-red-600">{attempt.errorCode}: {attempt.errorMessage}</div>}</td>
                   <td className="p-2 tabular-nums">{attempt.durationMs === null ? '—' : `${(attempt.durationMs / 1000).toFixed(1)}s`}</td>
-                  <td className="p-2 tabular-nums">{attempt.inputCharacters.toLocaleString()} / {attempt.outputCharacters.toLocaleString()}</td>
+                  <td className="p-2 tabular-nums">{attempt.totalTokens === null ? <span title="该记录来自计量关联上线前">未计量</span> : <><div>{attempt.inputTokens?.toLocaleString()} + {attempt.outputTokens?.toLocaleString()} = {attempt.totalTokens.toLocaleString()}</div><div className="text-[10px] text-slate-500">${(attempt.estimatedCostUsd ?? 0).toFixed(6)}</div></>}</td>
                 </tr>)}</tbody>
               </table>}
             </div>
-            <div className="mt-2 text-[10px] text-slate-400">字符数用于审计上下文规模，不等同于精确 Token；Token 与费用仍以网关计量为准。{executionAudit.summary.averageDurationMs !== null ? ` 平均耗时 ${(executionAudit.summary.averageDurationMs / 1000).toFixed(1)} 秒。` : ''}</div>
+            <div className="mt-2 text-[10px] text-slate-400">Token 与费用来自网关实际用量并按执行记录归属；历史未关联记录显示为“未计量”。{executionAudit.summary.averageDurationMs !== null ? ` 平均耗时 ${(executionAudit.summary.averageDurationMs / 1000).toFixed(1)} 秒。` : ''}</div>
           </div>}
           <div className="space-y-3">
             {workflowNodes.map((node, index) => {

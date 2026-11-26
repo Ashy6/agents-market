@@ -204,6 +204,12 @@ export async function executeRoomAgentTurn(
       }),
       env,
       "/v1/chat/completions",
+      {
+        source: "chat",
+        roomId: input.roomId,
+        agentId: input.agentId,
+        executionAttemptId: attemptId,
+      },
     );
     const gateway = await gatewayResponse.json<GatewayBody>();
     const text = gateway.choices?.[0]?.message?.content?.trim();
