@@ -16,7 +16,7 @@ type AgentSummary = { id: string; category?: string }
 
 const sampleModels: Model[] = [
   { id: 'gpt-4o-mini', owned_by: 'openai', pricing: { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, currency: 'USD', source: 'catalog' } },
-  { id: 'deepseek-v3-general', owned_by: 'deepseek', pricing: { inputUsdPerMillion: 0.28, outputUsdPerMillion: 0.42, currency: 'USD', source: 'catalog' } },
+  { id: 'deepseek-v3-general', owned_by: 'deepseek', pricing: null },
   { id: 'doubao-pro-32k', owned_by: 'volcengine', pricing: null },
 ]
 const initialPrompt = '用三句话解释 API 网关的作用。'

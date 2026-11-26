@@ -10,12 +10,6 @@ export type ModelPrice = {
 const CATALOG: Record<string, Omit<ModelPrice, "source">> = {
   "gpt-4o": { inputUsdPerMillion: 2.5, outputUsdPerMillion: 10, currency: "USD" },
   "gpt-4o-mini": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, currency: "USD" },
-  "deepseek-v3-general": { inputUsdPerMillion: 0.28, outputUsdPerMillion: 0.42, currency: "USD" },
-  "deepseek-v3-writer": { inputUsdPerMillion: 0.28, outputUsdPerMillion: 0.42, currency: "USD" },
-  "deepseek-v3-agent": { inputUsdPerMillion: 0.28, outputUsdPerMillion: 0.42, currency: "USD" },
-  "deepseek-r1-math": { inputUsdPerMillion: 0.55, outputUsdPerMillion: 2.19, currency: "USD" },
-  "deepseek-r1-code": { inputUsdPerMillion: 0.55, outputUsdPerMillion: 2.19, currency: "USD" },
-  "deepseek-r1-logic": { inputUsdPerMillion: 0.55, outputUsdPerMillion: 2.19, currency: "USD" },
 };
 
 function overrides(env: Env): Record<string, { inputUsdPerMillion: number; outputUsdPerMillion: number }> {
