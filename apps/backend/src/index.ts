@@ -37,6 +37,11 @@ import {
   reassignWorkflowNode,
   retryFailedNode,
 } from "./orchestration/control-api";
+import {
+  listRecoveryIssues,
+  manuallyCompleteNode,
+  releaseExpiredNodeLease,
+} from "./orchestration/recovery-api";
 import { readScopedBudget, updateScopedBudget } from "./billing/scoped-budgets";
 import {
   createProject,
@@ -352,6 +357,31 @@ const worker = {
       if (auth instanceof Response) return auth;
       return reassignWorkflowNode(
         request, env, auth, decodeURIComponent(nodeAssignmentMatch[1]), decodeURIComponent(nodeAssignmentMatch[2]),
+      );
+    }
+
+    const workflowRecoveryMatch = /^\/workflow-runs\/([^/]+)\/recovery$/.exec(pathname);
+    if (workflowRecoveryMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return listRecoveryIssues(env, auth, decodeURIComponent(workflowRecoveryMatch[1]));
+    }
+
+    const leaseReleaseMatch = /^\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/release-lease$/.exec(pathname);
+    if (leaseReleaseMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return releaseExpiredNodeLease(
+        env, auth, decodeURIComponent(leaseReleaseMatch[1]), decodeURIComponent(leaseReleaseMatch[2]),
+      );
+    }
+
+    const manualCompletionMatch = /^\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/manual-complete$/.exec(pathname);
+    if (manualCompletionMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return manuallyCompleteNode(
+        request, env, auth, decodeURIComponent(manualCompletionMatch[1]), decodeURIComponent(manualCompletionMatch[2]),
       );
     }
 

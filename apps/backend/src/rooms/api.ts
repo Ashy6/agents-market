@@ -268,6 +268,7 @@ export async function createWorkflowRun(
           ...(node.parallelGroup ? { parallelGroup: node.parallelGroup.trim() } : {}),
           weight: node.weight,
           ...(node.maxReviewRounds ? { maxReviewRounds: node.maxReviewRounds } : {}),
+          ...(node.optional ? { optional: true } : {}),
         })),
       };
     } catch (error) {

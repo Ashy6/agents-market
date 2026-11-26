@@ -10,6 +10,7 @@ export type WorkflowNode = {
   parallelGroup?: string
   weight: number
   maxReviewRounds?: number
+  optional?: boolean
 }
 
 type Props = {
@@ -94,6 +95,7 @@ export default function WorkflowEditor({ nodes, onChange, onReset, disabled = fa
           <label className="text-[10px] text-slate-500">并行组<input value={node.parallelGroup || ''} disabled={disabled} placeholder="可选" onChange={(event) => update(node.key, { parallelGroup: event.target.value || undefined })} className="am-input mt-1 w-full py-1.5" /></label>
         </div>
         {node.kind === 'review' && <label className="mt-2 block text-[10px] text-slate-500">最大轮询次数<input type="number" min={1} max={10} value={node.maxReviewRounds || 5} disabled={disabled} onChange={(event) => update(node.key, { maxReviewRounds: Math.min(10, Math.max(1, event.target.valueAsNumber || 1)) })} className="am-input ml-2 w-20 py-1" /></label>}
+        {(node.kind === 'task' || node.kind === 'merge') && <label className="mt-2 flex items-center gap-2 text-[10px] text-slate-600"><input type="checkbox" checked={Boolean(node.optional)} disabled={disabled} onChange={(event) => update(node.key, { optional: event.target.checked || undefined })} />允许甲方在故障时跳过此非关键节点</label>}
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
           <fieldset disabled={disabled}><legend className="text-[10px] font-semibold text-slate-500">前置依赖（全部完成后执行）</legend><div className="mt-1 flex max-h-24 flex-wrap gap-1 overflow-auto">{nodes.filter((item) => item.key !== node.key).map((candidate) => <label key={candidate.key} className={`cursor-pointer rounded border px-1.5 py-1 text-[10px] ${node.dependencies.includes(candidate.key) ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-500'}`}><input type="checkbox" className="sr-only" checked={node.dependencies.includes(candidate.key)} onChange={() => toggleReference(node.key, 'dependencies', candidate.key)} />{candidate.name}</label>)}</div></fieldset>
           <fieldset disabled={disabled}><legend className="text-[10px] font-semibold text-slate-500">可打回节点</legend><div className="mt-1 flex max-h-24 flex-wrap gap-1 overflow-auto">{nodes.filter((item) => item.key !== node.key).map((candidate) => <label key={candidate.key} className={`cursor-pointer rounded border px-1.5 py-1 text-[10px] ${node.rollbackTargets.includes(candidate.key) ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-500'}`}><input type="checkbox" className="sr-only" checked={node.rollbackTargets.includes(candidate.key)} onChange={() => toggleReference(node.key, 'rollbackTargets', candidate.key)} />{candidate.name}</label>)}</div></fieldset>

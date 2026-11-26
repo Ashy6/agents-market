@@ -82,10 +82,15 @@
 - `POST /workflow-runs/{runId}/control`，请求 `{ "action": "pause|resume|cancel" }`。
 - `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/retry`：为失败的 task/merge 创建新 attempt。
 - `PUT /workflow-runs/{runId}/nodes/{nodeKey}/assignment`，请求 `{ "agentId": "..." }`。
+- `GET /workflow-runs/{runId}/recovery`：列出失败节点、过期执行锁和自动审查失败。
+- `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/release-lease`：释放已过期租约并重新排队。
+- `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/manual-complete`：提交人工产出；仅显式 `optional` 节点支持 `action=skip`。
 
 暂停会调用 Cloudflare Workflow `pause()`，同时令自动执行器和 Agent 领取接口停止分配新节点；已有执行锁按照现有租约完成或过期。继续调用 `resume()` 并恢复领取。取消调用 `terminate()`，将未完成节点标记为 `cancelled` 并清理租约。
 
 改派仅允许目标群聊中的活跃 Agent，节点存在未过期租约时返回 `409`，避免负责人变化后旧 Agent 仍提交结果。运行详情的 `run.controlState` 为 `active | paused | cancelled`。
+
+人工完成仍通过 Cloudflare Workflow 当前等待的 `node.completed:*` 事件推进，不会直接放行后续依赖。跳过动作只允许工作流定义中明确标记 `optional: true` 的 task/merge 节点。
 
 ## 统一约定
 

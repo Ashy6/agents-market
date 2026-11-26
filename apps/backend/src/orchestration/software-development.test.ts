@@ -70,6 +70,14 @@ describe("software development workflow", () => {
     })).toThrow("rollback target");
   });
 
+  test("validates optional node flags", () => {
+    const optional = structuredClone(SOFTWARE_DEVELOPMENT_WORKFLOW);
+    optional.nodes[0].optional = true;
+    expect(() => validateWorkflowGraph(optional)).not.toThrow();
+    (optional.nodes[0] as unknown as { optional: string }).optional = "yes";
+    expect(() => validateWorkflowGraph(optional)).toThrow("optional must be boolean");
+  });
+
   test("calculates weighted progress", () => {
     const progress = calculateWorkflowProgress(
       SOFTWARE_DEVELOPMENT_WORKFLOW,

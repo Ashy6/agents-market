@@ -10,6 +10,7 @@ export type WorkflowNodeDefinition = {
   parallelGroup?: string;
   weight: number;
   maxReviewRounds?: number;
+  optional?: boolean;
 };
 
 export type WorkflowGraph = {
@@ -87,6 +88,9 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     if (node.kind === "review" && node.maxReviewRounds !== undefined &&
       (!Number.isInteger(node.maxReviewRounds) || node.maxReviewRounds < 1 || node.maxReviewRounds > 10)) {
       throw new Error(`Node ${node.key} maxReviewRounds must be an integer from 1 to 10`);
+    }
+    if (node.optional !== undefined && typeof node.optional !== "boolean") {
+      throw new Error(`Node ${node.key} optional must be boolean`);
     }
   }
   const byKey = new Map(graph.nodes.map((node) => [node.key, node]));

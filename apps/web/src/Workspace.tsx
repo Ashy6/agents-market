@@ -32,6 +32,20 @@ type Artifact = {
   downloadPath: string
   createdAt: string
 }
+type RecoveryIssue = {
+  id: string
+  nodeKey: string
+  nodeName: string
+  nodeKind: string | null
+  attempt: number
+  status: string
+  issue: 'failed' | 'expired_lease' | 'review_failure'
+  optional: boolean
+  errorCode: string | null
+  errorMessage: string | null
+  leaseOwner: string | null
+  leaseExpiresAt: string | null
+}
 type ExecutionAudit = {
   summary: {
     total: number
@@ -113,6 +127,8 @@ export default function Workspace() {
   const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [executionAudit, setExecutionAudit] = useState<ExecutionAudit | null>(null)
+  const [recoveryIssues, setRecoveryIssues] = useState<RecoveryIssue[]>([])
+  const [recoveryDrafts, setRecoveryDrafts] = useState<Record<string, string>>({})
   const [projectBudget, setProjectBudget] = useState<ScopeBudget | null>(null)
   const [workflowBudget, setWorkflowBudget] = useState<ScopeBudget | null>(null)
   const [projectBudgetTokens, setProjectBudgetTokens] = useState(500000)
@@ -203,6 +219,8 @@ export default function Workspace() {
     setNodeRuns([])
     setArtifacts([])
     setExecutionAudit(null)
+    setRecoveryIssues([])
+    setRecoveryDrafts({})
     setMessages([])
     setTypingAgentId('')
     setChatNotice('')
@@ -312,11 +330,12 @@ export default function Workspace() {
   useEffect(() => {
     if (!workflowRunId) return
     const refresh = async () => {
-      const [workflowResponse, artifactResponse, auditResponse, budgetResponse] = await Promise.all([
+      const [workflowResponse, artifactResponse, auditResponse, budgetResponse, recoveryResponse] = await Promise.all([
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}`),
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}/artifacts`),
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}/execution-audit`),
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}/budget`),
+        authFetch(`${apiBase}/workflow-runs/${workflowRunId}/recovery`),
       ])
       if (!workflowResponse.ok) return
       const data = await workflowResponse.json() as {
@@ -345,6 +364,10 @@ export default function Workspace() {
           setWorkflowBudgetUsd(budgetData.budget.costLimitUsd)
           setWorkflowBudgetHard(budgetData.budget.hardLimit)
         }
+      }
+      if (recoveryResponse.ok) {
+        const recoveryData = await recoveryResponse.json() as { items: RecoveryIssue[] }
+        setRecoveryIssues(recoveryData.items)
       }
     }
     void refresh()
@@ -460,6 +483,8 @@ export default function Workspace() {
     setNodeRuns([])
     setArtifacts([])
     setExecutionAudit(null)
+    setRecoveryIssues([])
+    setRecoveryDrafts({})
     setWorkflowBudget(null)
     if (workflowTemplate) setWorkflowNodes(workflowTemplate.nodes.map((node) => ({ ...node, dependencies: [...node.dependencies], rollbackTargets: [...node.rollbackTargets] })))
   }
@@ -497,6 +522,7 @@ export default function Workspace() {
       status: data.status || 'ready', progress: 0, version: 0, errorJson: null,
       leaseOwner: null, leaseExpiresAt: null,
     } : item))
+    setRecoveryIssues((current) => current.filter((issue) => issue.id !== node.id))
   }
 
   const reassignNode = async (nodeKey: string, agentId: string) => {
@@ -507,6 +533,38 @@ export default function Workspace() {
     const data = await response.json().catch(() => null) as { error?: string } | null
     if (!response.ok) return setError(data?.error || '改派节点失败')
     setNodeRuns((current) => current.map((node) => node.nodeKey === nodeKey ? { ...node, assignedAgentId: agentId } : node))
+  }
+
+  const releaseExpiredLease = async (issue: RecoveryIssue) => {
+    setError('')
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/node-runs/${issue.id}/release-lease`, { method: 'POST' })
+    const data = await response.json().catch(() => null) as { error?: string; status?: string } | null
+    if (!response.ok) return setError(data?.error || '释放过期执行锁失败')
+    setRecoveryIssues((current) => current.filter((item) => item.id !== issue.id))
+    setNodeRuns((current) => current.map((node) => node.id === issue.id ? {
+      ...node, status: data?.status || 'ready', leaseOwner: null, leaseExpiresAt: null,
+    } : node))
+  }
+
+  const manuallyComplete = async (issue: RecoveryIssue, action: 'complete' | 'skip') => {
+    setError('')
+    const draft = recoveryDrafts[issue.id]?.trim() || ''
+    if (action === 'complete' && !draft) return setError('请先填写人工节点产出')
+    let output: unknown = draft
+    if (draft) {
+      try { output = JSON.parse(draft) } catch { /* plain text output is valid */ }
+    }
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/node-runs/${issue.id}/manual-complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, output: action === 'skip' ? { note: draft || '甲方跳过非关键节点' } : output, reason: draft }),
+    })
+    const data = await response.json().catch(() => null) as { error?: string } | null
+    if (!response.ok) return setError(data?.error || '人工完成节点失败')
+    setRecoveryIssues((current) => current.filter((item) => item.id !== issue.id))
+    setNodeRuns((current) => current.map((node) => node.id === issue.id ? {
+      ...node, status: 'running', progress: 100, errorJson: null, leaseOwner: null, leaseExpiresAt: null,
+    } : node))
   }
 
   const saveBudget = async (scope: 'project' | 'workflow') => {
@@ -564,10 +622,13 @@ export default function Workspace() {
   }
 
   const retryReview = async (nodeRunId: string) => {
+    setError('')
     const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/node-runs/${nodeRunId}/retry-review`, {
       method: 'POST',
     })
-    if (!response.ok) setError('重新执行自动审查失败')
+    if (!response.ok) return setError('重新执行自动审查失败')
+    setRecoveryIssues((current) => current.filter((issue) => issue.id !== nodeRunId))
+    setNodeRuns((current) => current.map((node) => node.id === nodeRunId ? { ...node, status: 'reviewing', errorJson: null } : node))
   }
 
   const downloadArtifact = async (artifact: Artifact) => {
@@ -720,6 +781,31 @@ export default function Workspace() {
             onReset={() => workflowTemplate && setWorkflowNodes(workflowTemplate.nodes.map((node) => ({ ...node, dependencies: [...node.dependencies], rollbackTargets: [...node.rollbackTargets] })))}
             disabled={Boolean(workflowRunId)}
           />}
+          {workflowRunId && recoveryIssues.length > 0 && <div className="am-card mb-4 border-amber-300 bg-amber-50/40 p-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <div><div className="am-eyebrow text-amber-700">RECOVERY CENTER</div><h3 className="mt-1 font-medium text-amber-950">故障恢复中心</h3></div>
+              <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">{recoveryIssues.length} 个待处理问题</span>
+              <span className="ml-auto text-xs text-amber-700">所有恢复动作都会写入审计事件</span>
+            </div>
+            <div className="mt-3 grid gap-3 xl:grid-cols-2">
+              {recoveryIssues.map((issue) => <div key={issue.id} className="rounded-xl border border-amber-200 bg-white p-3 shadow-sm">
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1"><div className="font-medium text-slate-900">{issue.nodeName}</div><div className="mt-0.5 text-[10px] text-slate-500">{issue.nodeKey} · 第 {issue.attempt} 次 · {issue.status}</div></div>
+                  <span className="rounded-full bg-red-50 px-2 py-1 text-[10px] font-medium text-red-700">{issue.issue === 'expired_lease' ? '执行锁过期' : issue.issue === 'review_failure' ? '自动审查失败' : '节点失败'}</span>
+                </div>
+                {(issue.errorCode || issue.errorMessage) && <div className="mt-2 rounded-lg bg-red-50 px-2.5 py-2 text-xs text-red-700">{issue.errorCode && <span className="font-semibold">{issue.errorCode}：</span>}{issue.errorMessage || '未提供错误详情'}</div>}
+                {issue.issue === 'expired_lease' && <div className="mt-2 text-xs text-slate-500">原执行者：{issue.leaseOwner || '未知'} · 到期：{issue.leaseExpiresAt ? new Date(issue.leaseExpiresAt).toLocaleString() : '未知'}</div>}
+                {(issue.nodeKind === 'task' || issue.nodeKind === 'merge') && issue.issue !== 'expired_lease' && <textarea aria-label={`${issue.nodeName} 人工产出`} value={recoveryDrafts[issue.id] || ''} onChange={(event) => setRecoveryDrafts((current) => ({ ...current, [issue.id]: event.target.value }))} placeholder="填写人工产出；支持普通文本或 JSON" className="am-input mt-2 min-h-20 w-full resize-y text-xs" />}
+                <div className="mt-2 flex flex-wrap justify-end gap-2">
+                  {issue.issue === 'expired_lease' && <button onClick={() => void releaseExpiredLease(issue)} className="am-button-secondary px-3 py-1.5 text-xs">释放过期锁并重新排队</button>}
+                  {issue.issue === 'failed' && (issue.nodeKind === 'task' || issue.nodeKind === 'merge') && <button onClick={() => { const node = nodeRuns.find((item) => item.id === issue.id); if (node) void retryNode(node) }} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700">重新执行</button>}
+                  {issue.issue === 'review_failure' && <button onClick={() => void retryReview(issue.id)} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700">重新启动审查</button>}
+                  {(issue.nodeKind === 'task' || issue.nodeKind === 'merge') && issue.issue !== 'expired_lease' && <button disabled={workflowControlState !== 'active'} onClick={() => void manuallyComplete(issue, 'complete')} className="am-button-primary px-3 py-1.5 text-xs disabled:opacity-40">提交人工产出并继续</button>}
+                  {issue.optional && issue.issue !== 'expired_lease' && <button disabled={workflowControlState !== 'active'} onClick={() => void manuallyComplete(issue, 'skip')} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40">跳过非关键节点</button>}
+                </div>
+              </div>)}
+            </div>
+          </div>}
           {workflowRunId && <div className="am-card mb-4 p-4">
             <div className="flex items-center gap-3">
               <h3 className="font-medium">制品与 Agent 产出</h3>
