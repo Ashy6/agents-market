@@ -47,6 +47,18 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     await this.env.DB.prepare(
       `UPDATE workflow_runs SET progress = ?1, updated_at = ?2 WHERE id = ?3`,
     ).bind(workflowProgress, now, runId).run();
+    if (this.env.ProjectRoomAgent) {
+      const run = await this.env.DB.prepare(
+        `SELECT room_id AS roomId FROM workflow_runs WHERE id = ?1`,
+      ).bind(runId).first<{ roomId: string | null }>();
+      if (run?.roomId) {
+        await this.env.ProjectRoomAgent.getByName(run.roomId).updateWorkflowProgress(
+          runId,
+          workflowProgress,
+          { nodeKey, status, progress },
+        );
+      }
+    }
   }
 
   private async appendEvent(

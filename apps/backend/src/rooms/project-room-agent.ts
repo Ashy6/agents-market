@@ -131,7 +131,11 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
     this.broadcast(JSON.stringify({ type: "room.members-updated", members: this.state.members }));
   }
 
-  async updateWorkflowProgress(workflowRunId: string, progress: number): Promise<void> {
+  async updateWorkflowProgress(
+    workflowRunId: string,
+    progress: number,
+    node?: { nodeKey: string; status: string; progress: number },
+  ): Promise<void> {
     this.setState({
       ...this.state,
       workflowRunId,
@@ -141,6 +145,7 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
       type: "workflow.progress",
       workflowRunId,
       progress: this.state.workflowProgress,
+      node,
     }));
   }
 

@@ -190,6 +190,15 @@ export default function Workspace() {
             } else if (incoming.type === 'room.automation-paused') {
               setTypingAgentId('')
               setChatNotice(String(incoming.reason || '群聊自动回复尚未启用'))
+            } else if (incoming.type === 'workflow.progress') {
+              const progress = Number(incoming.progress)
+              if (Number.isFinite(progress)) setWorkflowProgress(progress)
+              const node = incoming.node as { nodeKey?: string; status?: string; progress?: number } | undefined
+              if (node?.nodeKey && node.status) {
+                setNodeRuns((current) => current.map((item) => item.nodeKey === node.nodeKey
+                  ? { ...item, status: node.status!, progress: Number(node.progress) || 0 }
+                  : item))
+              }
             }
           } catch { /* ignore malformed */ }
         }
@@ -222,7 +231,7 @@ export default function Workspace() {
       }
     }
     void refresh()
-    const timer = window.setInterval(() => void refresh(), 3000)
+    const timer = window.setInterval(() => void refresh(), 15000)
     return () => window.clearInterval(timer)
   }, [apiBase, workflowRunId])
 

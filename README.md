@@ -74,6 +74,8 @@ npm run dev:web
 
 工作台的“制品与 Agent 产出”区域会聚合两类内容：节点 `output_json` 生成的可下载 JSON 产出，以及甲方上传到 R2 的文件制品。`GET /workflow-runs/{runId}/artifacts` 返回统一清单；节点产出由租户鉴权接口下载，R2 制品保持私有且最大 10 MiB。
 
+工作流节点状态和进度由 `ProjectWorkflow` 写入 D1 后，通过房间 Durable Object 的 WebSocket 实时推送给工作台；前端保留 15 秒低频轮询作为断线恢复兜底。
+
 ### GET /health
 
 用于探活。
