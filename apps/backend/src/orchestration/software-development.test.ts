@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import {
   SOFTWARE_DEVELOPMENT_WORKFLOW,
   calculateWorkflowProgress,
+  evaluateWorkflowCondition,
   getWorkflowLevels,
   getReadyNodeKeys,
   type NodeStatus,
@@ -76,6 +77,34 @@ describe("software development workflow", () => {
     expect(() => validateWorkflowGraph(optional)).not.toThrow();
     (optional.nodes[0] as unknown as { optional: string }).optional = "yes";
     expect(() => validateWorkflowGraph(optional)).toThrow("optional must be boolean");
+  });
+
+  test("validates and evaluates ancestor output conditions", () => {
+    const conditional = structuredClone(SOFTWARE_DEVELOPMENT_WORKFLOW);
+    conditional.nodes.find((node) => node.key === "frontend")!.condition = {
+      sourceNodeKey: "technical_design",
+      path: "decision.frontend",
+      operator: "equals",
+      value: true,
+    };
+    expect(() => validateWorkflowGraph(conditional)).not.toThrow();
+    expect(evaluateWorkflowCondition(
+      conditional.nodes.find((node) => node.key === "frontend")!.condition!,
+      { decision: { frontend: true } },
+    )).toBe(true);
+    expect(evaluateWorkflowCondition(
+      conditional.nodes.find((node) => node.key === "frontend")!.condition!,
+      { decision: { frontend: false } },
+    )).toBe(false);
+  });
+
+  test("rejects condition sources that are not ancestors", () => {
+    const conditional = structuredClone(SOFTWARE_DEVELOPMENT_WORKFLOW);
+    conditional.nodes.find((node) => node.key === "frontend")!.condition = {
+      sourceNodeKey: "backend",
+      operator: "exists",
+    };
+    expect(() => validateWorkflowGraph(conditional)).toThrow("must be an ancestor");
   });
 
   test("calculates weighted progress", () => {

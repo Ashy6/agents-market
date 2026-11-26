@@ -2,6 +2,7 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import type { Env } from "../api";
 import {
   calculateWorkflowProgress,
+  evaluateWorkflowCondition,
   getWorkflowLevels,
   validateWorkflowGraph,
   type NodeStatus,
@@ -262,6 +263,32 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     node: WorkflowNodeDefinition,
     graph: WorkflowGraph,
   ): Promise<void> {
+    if (node.condition) {
+      const matched = await step.do(`${node.key}-condition-check`, async () => {
+        if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+        const source = await this.env.DB.prepare(
+          `SELECT output_json AS outputJson FROM node_runs
+            WHERE workflow_run_id = ?1 AND node_key = ?2
+            ORDER BY attempt DESC LIMIT 1`,
+        ).bind(runId, node.condition!.sourceNodeKey).first<{ outputJson: string | null }>();
+        const output = source?.outputJson ? JSON.parse(source.outputJson) as unknown : undefined;
+        return evaluateWorkflowCondition(node.condition!, output);
+      });
+      if (!matched) {
+        await step.do(`${node.key}-condition-skip`, async () => {
+          if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+          await this.env.DB.prepare(
+            `UPDATE node_runs SET output_json = ?1
+              WHERE workflow_run_id = ?2 AND node_key = ?3
+                AND attempt = (SELECT MAX(attempt) FROM node_runs WHERE workflow_run_id = ?2 AND node_key = ?3)`,
+          ).bind(JSON.stringify({ skipped: true, reason: "condition_not_matched", condition: node.condition }), runId, node.key).run();
+          await this.updateNode(runId, node.key, "succeeded", 100);
+          await this.appendEvent(runId, "node.skipped", { nodeKey: node.key, condition: node.condition });
+          return { skipped: true };
+        });
+        return;
+      }
+    }
     const order = getWorkflowLevels(graph).flat().map((item) => item.key);
     const correctionNode = [...node.rollbackTargets]
       .sort((left, right) => order.indexOf(right) - order.indexOf(left))[0];

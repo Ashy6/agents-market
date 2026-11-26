@@ -33,6 +33,12 @@ import {
 } from "./orchestration/automatic-executor";
 import { getExecutionAudit } from "./orchestration/execution-audit";
 import {
+  createWorkflowDefinition,
+  listWorkflowDefinitions,
+  publishWorkflowDefinition,
+  updateWorkflowDraft,
+} from "./orchestration/definitions-api";
+import {
   controlWorkflowRun,
   reassignWorkflowNode,
   retryFailedNode,
@@ -43,6 +49,7 @@ import {
   releaseExpiredNodeLease,
 } from "./orchestration/recovery-api";
 import { readScopedBudget, updateScopedBudget } from "./billing/scoped-budgets";
+import { readAgentBudget, updateAgentBudget } from "./billing/agent-budgets";
 import {
   createProject,
   createProjectRoom,
@@ -263,6 +270,16 @@ const worker = {
       return listProjects(env, auth);
     }
 
+    const agentBudgetMatch = /^\/agents\/([^/]+)\/budget$/.exec(pathname);
+    if (agentBudgetMatch && (request.method === "GET" || request.method === "PUT")) {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      const agentId = decodeURIComponent(agentBudgetMatch[1]);
+      return request.method === "GET"
+        ? readAgentBudget(env, auth, agentId)
+        : updateAgentBudget(request, env, auth, agentId);
+    }
+
     const projectBudgetMatch = /^\/projects\/([^/]+)\/budget$/.exec(pathname);
     if (projectBudgetMatch && (request.method === "GET" || request.method === "PUT")) {
       const auth = await requireUser(request, env, corsHeaders);
@@ -271,6 +288,30 @@ const worker = {
       return request.method === "GET"
         ? readScopedBudget(env, auth, "project", projectId)
         : updateScopedBudget(request, env, auth, "project", projectId);
+    }
+
+    const projectWorkflowsMatch = /^\/projects\/([^/]+)\/workflows$/.exec(pathname);
+    if (projectWorkflowsMatch && (request.method === "GET" || request.method === "POST")) {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      const projectId = decodeURIComponent(projectWorkflowsMatch[1]);
+      return request.method === "GET"
+        ? listWorkflowDefinitions(env, auth, projectId)
+        : createWorkflowDefinition(request, env, auth, projectId);
+    }
+
+    const workflowDraftMatch = /^\/workflows\/([^/]+)\/draft$/.exec(pathname);
+    if (workflowDraftMatch && request.method === "PUT") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return updateWorkflowDraft(request, env, auth, decodeURIComponent(workflowDraftMatch[1]));
+    }
+
+    const workflowPublishMatch = /^\/workflows\/([^/]+)\/publish$/.exec(pathname);
+    if (workflowPublishMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return publishWorkflowDefinition(env, auth, decodeURIComponent(workflowPublishMatch[1]));
     }
 
     const roomCreateMatch = /^\/projects\/([^/]+)\/rooms$/.exec(pathname);

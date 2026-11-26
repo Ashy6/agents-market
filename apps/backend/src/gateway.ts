@@ -23,6 +23,7 @@ export type GatewayExecutionContext = {
   nodeRunId?: string;
   roomId?: string;
   agentId?: string;
+  organizationId?: string;
   executionAttemptId?: string;
 };
 
@@ -30,21 +31,29 @@ async function resolveExecutionContext(
   env: Env,
   context?: GatewayExecutionContext,
 ): Promise<GatewayExecutionContext | undefined> {
-  if (!env.DB || !context || context.projectId) return context;
+  if (!env.DB || !context || context.organizationId) return context;
   if (context.workflowRunId) {
     const row = await env.DB.prepare(
-      `SELECT project.id AS projectId FROM workflow_runs wr
+      `SELECT project.id AS projectId, project.organization_id AS organizationId FROM workflow_runs wr
        JOIN project_rooms room ON room.id = wr.room_id
        JOIN projects project ON project.id = room.project_id
        WHERE wr.id = ?1`,
-    ).bind(context.workflowRunId).first<{ projectId: string }>();
-    return { ...context, projectId: row?.projectId };
+    ).bind(context.workflowRunId).first<{ projectId: string; organizationId: string }>();
+    return { ...context, projectId: row?.projectId, organizationId: row?.organizationId };
   }
   if (context.roomId) {
     const row = await env.DB.prepare(
-      `SELECT project_id AS projectId FROM project_rooms WHERE id = ?1`,
-    ).bind(context.roomId).first<{ projectId: string }>();
-    return { ...context, projectId: row?.projectId };
+      `SELECT project.id AS projectId, project.organization_id AS organizationId
+         FROM project_rooms room JOIN projects project ON project.id = room.project_id
+        WHERE room.id = ?1`,
+    ).bind(context.roomId).first<{ projectId: string; organizationId: string }>();
+    return { ...context, projectId: row?.projectId, organizationId: row?.organizationId };
+  }
+  if (context.projectId) {
+    const row = await env.DB.prepare(
+      `SELECT organization_id AS organizationId FROM projects WHERE id = ?1`,
+    ).bind(context.projectId).first<{ organizationId: string }>();
+    return { ...context, organizationId: row?.organizationId };
   }
   return context;
 }
@@ -99,15 +108,15 @@ async function reserveBudget(
   tokens: number,
   costMicrousd: number | null,
   context?: GatewayExecutionContext,
-): Promise<"ok" | "token_budget_exceeded" | "cost_budget_exceeded"> {
+): Promise<"ok" | "token_budget_exceeded" | "cost_budget_exceeded" | "agent_concurrency_exceeded"> {
   if (!env.DB) return "ok";
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 3 * 60_000).toISOString();
   const inserted = await env.DB.prepare(
     `INSERT INTO gateway_budget_reservations
       (id, request_id, reserved_tokens, reserved_cost_microusd, created_at, expires_at,
-       project_id, workflow_run_id)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9
+       project_id, workflow_run_id, organization_id, agent_id)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11
       WHERE NOT EXISTS (
         SELECT 1 FROM gateway_budgets b
          WHERE b.id = 'default' AND b.hard_limit = 1 AND (
@@ -140,13 +149,44 @@ async function reserveBudget(
            (?4 IS NOT NULL AND
              (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE workflow_run_id = ?9) +
              (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations WHERE workflow_run_id = ?9 AND expires_at > ?5) + ?4 > b.cost_limit_microusd)
-         )
+           )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM agent_budgets b
+         WHERE ?10 IS NOT NULL AND ?11 IS NOT NULL
+           AND b.organization_id = ?10 AND b.agent_id = ?11 AND (
+             ((SELECT COUNT(*) FROM gateway_budget_reservations
+                WHERE organization_id = ?10 AND agent_id = ?11 AND expires_at > ?5) >= b.concurrency_limit)
+             OR
+             (b.hard_limit = 1 AND (
+               (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events
+                 WHERE organization_id = ?10 AND agent_id = ?11) +
+               (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations
+                 WHERE organization_id = ?10 AND agent_id = ?11 AND expires_at > ?5) + ?3 > b.token_limit
+               OR
+               (?4 IS NOT NULL AND
+                 (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events
+                   WHERE organization_id = ?10 AND agent_id = ?11) +
+                 (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations
+                   WHERE organization_id = ?10 AND agent_id = ?11 AND expires_at > ?5) + ?4 > b.cost_limit_microusd)
+             ))
+           )
       )`,
   ).bind(
     crypto.randomUUID(), requestId, tokens, costMicrousd, now.toISOString(), expiresAt,
     monthStart(), context?.projectId ?? null, context?.workflowRunId ?? null,
+    context?.organizationId ?? null, context?.agentId ?? null,
   ).run();
   if ((inserted.meta.changes ?? 0) === 1) return "ok";
+  const concurrencyExceeded = await env.DB.prepare(
+    `SELECT 1 AS exceeded FROM agent_budgets b
+      WHERE ?1 IS NOT NULL AND ?2 IS NOT NULL
+        AND b.organization_id = ?1 AND b.agent_id = ?2
+        AND (SELECT COUNT(*) FROM gateway_budget_reservations
+              WHERE organization_id = ?1 AND agent_id = ?2 AND expires_at > ?3) >= b.concurrency_limit`,
+  ).bind(context?.organizationId ?? null, context?.agentId ?? null, now.toISOString())
+    .first<{ exceeded: number }>();
+  if (concurrencyExceeded) return "agent_concurrency_exceeded";
   const tokenExceeded = await env.DB.prepare(
     `SELECT 1 AS exceeded WHERE EXISTS (
        SELECT 1 FROM gateway_budgets b WHERE b.id = 'default' AND b.hard_limit = 1
@@ -163,8 +203,19 @@ async function reserveBudget(
           (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE workflow_run_id = ?4) +
           (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE workflow_run_id = ?4 AND expires_at > ?5) + ?2 > b.token_limit)
        )
+     ) OR EXISTS (
+       SELECT 1 FROM agent_budgets b WHERE b.hard_limit = 1
+        AND ?6 IS NOT NULL AND ?7 IS NOT NULL
+        AND b.organization_id = ?6 AND b.agent_id = ?7
+        AND (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events
+              WHERE organization_id = ?6 AND agent_id = ?7) +
+            (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations
+              WHERE organization_id = ?6 AND agent_id = ?7 AND expires_at > ?5) + ?2 > b.token_limit
      )`,
-  ).bind(monthStart(), tokens, context?.projectId ?? null, context?.workflowRunId ?? null, now.toISOString())
+  ).bind(
+    monthStart(), tokens, context?.projectId ?? null, context?.workflowRunId ?? null,
+    now.toISOString(), context?.organizationId ?? null, context?.agentId ?? null,
+  )
     .first<{ exceeded: number }>();
   return tokenExceeded ? "token_budget_exceeded" : "cost_budget_exceeded";
 }
@@ -371,6 +422,9 @@ export async function handleGateway(
   if (reservation === "cost_budget_exceeded") {
     return error(429, reservation, "Cost budget would be exceeded.", "budget_error");
   }
+  if (reservation === "agent_concurrency_exceeded") {
+    return error(429, reservation, "Agent concurrency limit would be exceeded.", "budget_error");
+  }
 
   try {
     const result = await generateText({
@@ -397,8 +451,8 @@ export async function handleGateway(
         `INSERT INTO gateway_usage_events
           (id, request_id, model_id, provider, input_tokens, output_tokens, total_tokens,
            estimated_cost_microusd, created_at, source, workflow_run_id, node_run_id,
-           room_id, agent_id, execution_attempt_id, project_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+           room_id, agent_id, execution_attempt_id, project_id, organization_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(request_id) DO NOTHING`,
       ).bind(
         crypto.randomUUID(), requestId, modelId, selectedModel.provider,
@@ -412,6 +466,7 @@ export async function handleGateway(
         resolvedContext?.agentId ?? null,
         resolvedContext?.executionAttemptId ?? null,
         resolvedContext?.projectId ?? null,
+        resolvedContext?.organizationId ?? null,
       ).run();
     }
 

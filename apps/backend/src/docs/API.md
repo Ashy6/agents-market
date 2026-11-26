@@ -14,7 +14,7 @@
 
 费用是依据目录价计算的估算值，不替代模型提供商最终账单。单价可通过 `MODEL_PRICE_OVERRIDES_JSON` 覆盖。
 
-## 项目与工作流预算
+## 项目、工作流与 Agent 预算
 
 以下接口使用用户的 OIDC access token；仅组织 Owner/Admin 可以修改，同组织成员可以读取：
 
@@ -22,6 +22,8 @@
 - `PUT /projects/{projectId}/budget`
 - `GET /workflow-runs/{workflowRunId}/budget`
 - `PUT /workflow-runs/{workflowRunId}/budget`
+- `GET /agents/{agentId}/budget`
+- `PUT /agents/{agentId}/budget`
 
 更新请求示例：
 
@@ -34,13 +36,15 @@
 }
 ```
 
+Agent 预算请求额外包含 `concurrencyLimit`（1–100）。Agent 用量按组织隔离；并发限制始终硬执行，Token/费用是否硬拦截由 `hardLimit` 决定。
+
 读取结果包含已结算的 `usage`、当前并发请求的 `reservedTokens / reservedCostUsd` 以及 `utilization`。硬限制在模型请求发出前通过单条条件写入原子预留，避免多个并行 Agent 同时读到相同余额后共同超支；请求结束或预留过期后按真实用量结算。
 
 创建工作流时也可在 `POST /rooms/{roomId}/workflow-runs` 中传入 `tokenBudget`、`costBudgetUsd`、`hardBudgetLimit`、`budgetWarningPercent`。项目预算统计项目群聊和项目下工作流的用量；工作流预算只统计带该 `workflowRunId` 的调用。当前项目/工作流预算按累计总量计算，不自动按月清零。
 
 ## 可配置工作流 DAG
 
-`POST /rooms/{roomId}/workflow-runs` 可选提交 `workflow`。未提交时使用内置软件开发模板；提交时服务端会校验节点数量、键、类型、角色、依赖、打回目标、权重、审查轮数和有向无环结构。运行创建后保存独立 revision，后续编辑不会改变运行中的实例。
+推荐先通过 `POST /projects/{projectId}/workflows` 创建草稿、`PUT /workflows/{workflowId}/draft` 保存草稿、`POST /workflows/{workflowId}/publish` 发布不可变版本，再向 `POST /rooms/{roomId}/workflow-runs` 提交 `requirement` 与 `workflowRevisionId`。为兼容旧调用，启动接口仍可直接提交 `workflow`，但工作台只使用发布版本。
 
 ```json
 {
@@ -73,7 +77,7 @@
 }
 ```
 
-节点类型为 `task | approval | review | merge`。没有相互依赖且处于同一拓扑层的节点会并行执行；下一层必须等待全部依赖成功。审批或审查节点至少要配置一个上游打回目标，多个目标中默认选择拓扑上最近的节点返工。当前 MVP 最多 30 个节点，不支持环路和条件分支。
+节点类型为 `task | approval | review | merge`。没有相互依赖且处于同一拓扑层的节点会并行执行；下一层必须等待全部依赖成功。审批或审查节点至少要配置一个上游打回目标，多个目标中默认选择拓扑上最近的节点返工。当前 MVP 最多 30 个节点，不支持环路。节点可选配置 `condition`：来源必须是祖先节点，运算符支持 `equals | not_equals | exists | not_exists`；条件不满足会记录 `node.skipped` 并释放下游依赖。
 
 ## 工作流运行控制与恢复
 

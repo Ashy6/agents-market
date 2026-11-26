@@ -1,4 +1,5 @@
 export type WorkflowNodeKind = 'task' | 'approval' | 'review' | 'merge'
+export type WorkflowConditionOperator = 'equals' | 'not_equals' | 'exists' | 'not_exists'
 
 export type WorkflowNode = {
   key: string
@@ -11,6 +12,12 @@ export type WorkflowNode = {
   weight: number
   maxReviewRounds?: number
   optional?: boolean
+  condition?: {
+    sourceNodeKey: string
+    path?: string
+    operator: WorkflowConditionOperator
+    value?: unknown
+  }
 }
 
 type Props = {
@@ -62,6 +69,18 @@ export default function WorkflowEditor({ nodes, onChange, onReset, disabled = fa
     })))
   }
 
+  const ancestorKeys = (node: WorkflowNode) => {
+    const result = new Set<string>()
+    const queue = [...node.dependencies]
+    while (queue.length > 0) {
+      const key = queue.shift()!
+      if (result.has(key)) continue
+      result.add(key)
+      queue.push(...(nodes.find((candidate) => candidate.key === key)?.dependencies || []))
+    }
+    return [...result]
+  }
+
   return <div className="am-card mb-4 p-4">
     <div className="flex flex-wrap items-center gap-2">
       <div><div className="am-eyebrow">WORKFLOW DESIGNER</div><h3 className="mt-1 font-medium">可视化工作流编辑器</h3></div>
@@ -96,6 +115,24 @@ export default function WorkflowEditor({ nodes, onChange, onReset, disabled = fa
         </div>
         {node.kind === 'review' && <label className="mt-2 block text-[10px] text-slate-500">最大轮询次数<input type="number" min={1} max={10} value={node.maxReviewRounds || 5} disabled={disabled} onChange={(event) => update(node.key, { maxReviewRounds: Math.min(10, Math.max(1, event.target.valueAsNumber || 1)) })} className="am-input ml-2 w-20 py-1" /></label>}
         {(node.kind === 'task' || node.kind === 'merge') && <label className="mt-2 flex items-center gap-2 text-[10px] text-slate-600"><input type="checkbox" checked={Boolean(node.optional)} disabled={disabled} onChange={(event) => update(node.key, { optional: event.target.checked || undefined })} />允许甲方在故障时跳过此非关键节点</label>}
+        {node.dependencies.length > 0 && <div className="mt-2 rounded-lg border border-violet-100 bg-violet-50/60 p-2">
+          <label className="flex items-center gap-2 text-[10px] font-semibold text-violet-800"><input type="checkbox" checked={Boolean(node.condition)} disabled={disabled} onChange={(event) => update(node.key, {
+            condition: event.target.checked ? { sourceNodeKey: ancestorKeys(node)[0], operator: 'exists' } : undefined,
+          })} />条件满足时才执行</label>
+          {node.condition && <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <label className="text-[10px] text-slate-500">来源节点<select value={node.condition.sourceNodeKey} disabled={disabled} onChange={(event) => update(node.key, { condition: { ...node.condition!, sourceNodeKey: event.target.value } })} className="am-input mt-1 w-full py-1.5">{ancestorKeys(node).map((key) => <option key={key} value={key}>{nodes.find((item) => item.key === key)?.name || key}</option>)}</select></label>
+            <label className="text-[10px] text-slate-500">输出路径<input value={node.condition.path || ''} disabled={disabled} placeholder="如 decision.approved" onChange={(event) => update(node.key, { condition: { ...node.condition!, path: event.target.value || undefined } })} className="am-input mt-1 w-full py-1.5" /></label>
+            <label className="text-[10px] text-slate-500">判断<select value={node.condition.operator} disabled={disabled} onChange={(event) => update(node.key, { condition: { ...node.condition!, operator: event.target.value as WorkflowConditionOperator } })} className="am-input mt-1 w-full py-1.5"><option value="exists">存在</option><option value="not_exists">不存在</option><option value="equals">等于</option><option value="not_equals">不等于</option></select></label>
+            {(node.condition.operator === 'equals' || node.condition.operator === 'not_equals') && <label className="text-[10px] text-slate-500">比较值<input value={typeof node.condition.value === 'string' ? node.condition.value : JSON.stringify(node.condition.value ?? '')} disabled={disabled} placeholder="true / false / 文本" onChange={(event) => {
+              let value: unknown = event.target.value
+              try {
+                const parsed = JSON.parse(event.target.value) as unknown
+                value = parsed === null || ['string', 'number', 'boolean'].includes(typeof parsed) ? parsed : event.target.value
+              } catch { /* plain string is valid */ }
+              update(node.key, { condition: { ...node.condition!, value } })
+            }} className="am-input mt-1 w-full py-1.5" /></label>}
+          </div>}
+        </div>}
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
           <fieldset disabled={disabled}><legend className="text-[10px] font-semibold text-slate-500">前置依赖（全部完成后执行）</legend><div className="mt-1 flex max-h-24 flex-wrap gap-1 overflow-auto">{nodes.filter((item) => item.key !== node.key).map((candidate) => <label key={candidate.key} className={`cursor-pointer rounded border px-1.5 py-1 text-[10px] ${node.dependencies.includes(candidate.key) ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-500'}`}><input type="checkbox" className="sr-only" checked={node.dependencies.includes(candidate.key)} onChange={() => toggleReference(node.key, 'dependencies', candidate.key)} />{candidate.name}</label>)}</div></fieldset>
           <fieldset disabled={disabled}><legend className="text-[10px] font-semibold text-slate-500">可打回节点</legend><div className="mt-1 flex max-h-24 flex-wrap gap-1 overflow-auto">{nodes.filter((item) => item.key !== node.key).map((candidate) => <label key={candidate.key} className={`cursor-pointer rounded border px-1.5 py-1 text-[10px] ${node.rollbackTargets.includes(candidate.key) ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-500'}`}><input type="checkbox" className="sr-only" checked={node.rollbackTargets.includes(candidate.key)} onChange={() => toggleReference(node.key, 'rollbackTargets', candidate.key)} />{candidate.name}</label>)}</div></fieldset>

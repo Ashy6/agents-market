@@ -1,4 +1,13 @@
 export type WorkflowNodeKind = "task" | "approval" | "review" | "merge";
+export type WorkflowConditionOperator = "equals" | "not_equals" | "exists" | "not_exists";
+export type WorkflowConditionValue = string | number | boolean | null;
+
+export type WorkflowCondition = {
+  sourceNodeKey: string;
+  path?: string;
+  operator: WorkflowConditionOperator;
+  value?: WorkflowConditionValue;
+};
 
 export type WorkflowNodeDefinition = {
   key: string;
@@ -11,6 +20,7 @@ export type WorkflowNodeDefinition = {
   weight: number;
   maxReviewRounds?: number;
   optional?: boolean;
+  condition?: WorkflowCondition;
 };
 
 export type WorkflowGraph = {
@@ -92,6 +102,24 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     if (node.optional !== undefined && typeof node.optional !== "boolean") {
       throw new Error(`Node ${node.key} optional must be boolean`);
     }
+    if (node.condition !== undefined) {
+      if (!node.condition || typeof node.condition !== "object") throw new Error(`Node ${node.key} condition must be an object`);
+      if (typeof node.condition.sourceNodeKey !== "string") throw new Error(`Node ${node.key} condition sourceNodeKey is required`);
+      if (!["equals", "not_equals", "exists", "not_exists"].includes(node.condition.operator)) {
+        throw new Error(`Node ${node.key} condition operator is invalid`);
+      }
+      if (node.condition.path !== undefined &&
+        (typeof node.condition.path !== "string" || !/^[a-zA-Z0-9_.-]{1,160}$/.test(node.condition.path))) {
+        throw new Error(`Node ${node.key} condition path is invalid`);
+      }
+      if ((node.condition.operator === "equals" || node.condition.operator === "not_equals") && !("value" in node.condition)) {
+        throw new Error(`Node ${node.key} condition value is required`);
+      }
+      if (node.condition.value !== undefined && node.condition.value !== null &&
+        !["string", "number", "boolean"].includes(typeof node.condition.value)) {
+        throw new Error(`Node ${node.key} condition value must be a string, number, boolean, or null`);
+      }
+    }
   }
   const byKey = new Map(graph.nodes.map((node) => [node.key, node]));
   if (byKey.size !== graph.nodes.length) throw new Error("Workflow node keys must be unique");
@@ -103,6 +131,9 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     }
     for (const target of node.rollbackTargets) {
       if (!byKey.has(target)) throw new Error(`Unknown rollback target: ${target}`);
+    }
+    if (node.condition && !byKey.has(node.condition.sourceNodeKey)) {
+      throw new Error(`Unknown condition source: ${node.condition.sourceNodeKey}`);
     }
   }
 
@@ -122,6 +153,11 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     if (node.kind !== "approval" && node.kind !== "review") continue;
     for (const target of node.rollbackTargets) {
       if (!isAncestor(node, target)) throw new Error(`Rollback target ${target} must be an ancestor of ${node.key}`);
+    }
+  }
+  for (const node of graph.nodes) {
+    if (node.condition && !isAncestor(node, node.condition.sourceNodeKey)) {
+      throw new Error(`Condition source ${node.condition.sourceNodeKey} must be an ancestor of ${node.key}`);
     }
   }
 
@@ -166,6 +202,25 @@ export function getReadyNodeKeys(
     .filter((node) => (statuses[node.key] ?? "pending") === "pending")
     .filter((node) => node.dependencies.every((key) => statuses[key] === "succeeded"))
     .map((node) => node.key);
+}
+
+export function evaluateWorkflowCondition(condition: WorkflowCondition, sourceOutput: unknown): boolean {
+  let actual = sourceOutput;
+  if (condition.path) {
+    for (const segment of condition.path.split(".")) {
+      if (actual === null || typeof actual !== "object" || !(segment in actual)) {
+        actual = undefined;
+        break;
+      }
+      actual = (actual as Record<string, unknown>)[segment];
+    }
+  }
+  if (condition.operator === "exists") return actual !== undefined;
+  if (condition.operator === "not_exists") return actual === undefined;
+  const equal = Object.is(actual, condition.value) ||
+    (typeof actual === "object" && typeof condition.value === "object" &&
+      JSON.stringify(actual) === JSON.stringify(condition.value));
+  return condition.operator === "equals" ? equal : !equal;
 }
 
 export function calculateWorkflowProgress(

@@ -250,7 +250,25 @@ export async function createWorkflowRun(
   if (!requirement) return response({ error: "Project requirement is required" }, 400);
   if (requirement.length > 20_000) return response({ error: "Project requirement is too long" }, 413);
   let workflow: WorkflowGraph = SOFTWARE_DEVELOPMENT_WORKFLOW;
-  if (body?.workflow !== undefined) {
+  let publishedRevisionId: string | null = null;
+  const requestedRevisionId = typeof body?.workflowRevisionId === "string" ? body.workflowRevisionId.trim() : "";
+  if (requestedRevisionId) {
+    const revision = await env.DB.prepare(
+      `SELECT revision.id, revision.graph_json AS graphJson
+         FROM workflow_revisions revision
+         JOIN workflow_definitions definition ON definition.id = revision.workflow_id
+        WHERE revision.id = ?1 AND definition.project_id = ?2
+          AND definition.current_revision_id = revision.id`,
+    ).bind(requestedRevisionId, room.projectId).first<{ id: string; graphJson: string }>();
+    if (!revision) return response({ error: "Published Workflow revision not found in this project" }, 404);
+    try {
+      workflow = JSON.parse(revision.graphJson) as WorkflowGraph;
+      validateWorkflowGraph(workflow);
+      publishedRevisionId = revision.id;
+    } catch (error) {
+      return response({ error: error instanceof Error ? error.message : "Invalid published workflow graph" }, 400);
+    }
+  } else if (body?.workflow !== undefined) {
     try {
       const candidate = body.workflow as WorkflowGraph;
       validateWorkflowGraph(candidate);
@@ -269,6 +287,7 @@ export async function createWorkflowRun(
           weight: node.weight,
           ...(node.maxReviewRounds ? { maxReviewRounds: node.maxReviewRounds } : {}),
           ...(node.optional ? { optional: true } : {}),
+          ...(node.condition ? { condition: { ...node.condition } } : {}),
         })),
       };
     } catch (error) {
@@ -306,8 +325,8 @@ export async function createWorkflowRun(
   if (assignableAgents.length === 0) return response({ error: "Room has no active executable Agents" }, 409);
   const assignments = assignAgentsToWorkflow(workflow, assignableAgents);
 
-  const definitionId = crypto.randomUUID();
-  const revisionId = crypto.randomUUID();
+  const definitionId = publishedRevisionId ? null : crypto.randomUUID();
+  const revisionId = publishedRevisionId ?? crypto.randomUUID();
   const runId = crypto.randomUUID();
   const now = new Date().toISOString();
   const nodeStatements = workflow.nodes.map((node) => env.DB!.prepare(
@@ -324,7 +343,7 @@ export async function createWorkflowRun(
   ));
 
   await env.DB.batch([
-    env.DB.prepare(
+    ...(!publishedRevisionId ? [env.DB.prepare(
       `INSERT INTO workflow_definitions
         (id, project_id, name, current_revision_id, created_by, created_at, updated_at)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`,
@@ -333,7 +352,7 @@ export async function createWorkflowRun(
       `INSERT INTO workflow_revisions
         (id, workflow_id, revision_no, graph_json, created_by, created_at)
        VALUES (?1, ?2, 1, ?3, ?4, ?5)`,
-    ).bind(revisionId, definitionId, JSON.stringify(workflow), auth.userId, now),
+    ).bind(revisionId, definitionId, JSON.stringify(workflow), auth.userId, now)] : []),
     env.DB.prepare(
       `INSERT INTO workflow_runs
         (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at)
@@ -362,6 +381,7 @@ export async function createWorkflowRun(
     status: "queued",
     assignments,
     workflow,
+    workflowRevisionId: revisionId,
     budget: hasBudget ? { tokenLimit: tokenBudget, costLimitUsd: costBudgetUsd, hardLimit: hardBudgetLimit, warningPercent: budgetWarningPercent } : null,
   }, 202);
 }

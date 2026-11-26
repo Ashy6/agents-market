@@ -7,6 +7,15 @@ type Project = { id: string; name: string }
 type Room = { id: string; name: string; socketPath?: string }
 type WorkflowRunSummary = { id: string; name: string; status: string; controlState: 'active' | 'paused' | 'cancelled'; progress: number; createdAt: string }
 type WorkflowGraph = { id: string; name: string; version: number; nodes: WorkflowNode[] }
+type WorkflowDefinition = {
+  id: string
+  name: string
+  currentRevisionId: string | null
+  draftVersion: number
+  publishedVersion: number
+  publishedDraftVersion: number
+  workflow: WorkflowGraph
+}
 type NodeRun = {
   id: string
   nodeKey: string
@@ -85,6 +94,12 @@ type ScopeBudget = {
   usage: { requests: number; totalTokens: number; estimatedCostUsd: number; reservedTokens: number; reservedCostUsd: number }
   utilization: { tokenPercent: number; costPercent: number; warning: boolean; exceeded: boolean }
 }
+type AgentBudget = {
+  agentId: string
+  budget: { tokenLimit: number; costLimitUsd: number; hardLimit: boolean; warningPercent: number; concurrencyLimit: number; updatedAt: string } | null
+  usage: { requests: number; totalTokens: number; estimatedCostUsd: number; reservedTokens: number; reservedCostUsd: number; activeConcurrency: number }
+  utilization: { tokenPercent: number; costPercent: number; warning: boolean; exceeded: boolean }
+}
 type ChatMessage = {
   id: string
   senderType: 'user' | 'agent' | 'system'
@@ -124,6 +139,12 @@ export default function Workspace() {
   const [selectedAgents, setSelectedAgents] = useState<string[]>([])
   const [workflowNodes, setWorkflowNodes] = useState<WorkflowNode[]>([])
   const [workflowTemplate, setWorkflowTemplate] = useState<WorkflowGraph | null>(null)
+  const [workflowDefinitionId, setWorkflowDefinitionId] = useState('')
+  const [publishedRevisionId, setPublishedRevisionId] = useState('')
+  const [draftVersion, setDraftVersion] = useState(0)
+  const [publishedVersion, setPublishedVersion] = useState(0)
+  const [publishedDraftVersion, setPublishedDraftVersion] = useState(0)
+  const [workflowDirty, setWorkflowDirty] = useState(false)
   const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [executionAudit, setExecutionAudit] = useState<ExecutionAudit | null>(null)
@@ -137,6 +158,12 @@ export default function Workspace() {
   const [workflowBudgetTokens, setWorkflowBudgetTokens] = useState(100000)
   const [workflowBudgetUsd, setWorkflowBudgetUsd] = useState(10)
   const [workflowBudgetHard, setWorkflowBudgetHard] = useState(true)
+  const [budgetAgentId, setBudgetAgentId] = useState('')
+  const [agentBudget, setAgentBudget] = useState<AgentBudget | null>(null)
+  const [agentBudgetTokens, setAgentBudgetTokens] = useState(50000)
+  const [agentBudgetUsd, setAgentBudgetUsd] = useState(5)
+  const [agentBudgetHard, setAgentBudgetHard] = useState(true)
+  const [agentConcurrencyLimit, setAgentConcurrencyLimit] = useState(2)
   const [workflowRunId, setWorkflowRunId] = useState('')
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunSummary[]>([])
   const [requirement, setRequirement] = useState('')
@@ -176,6 +203,7 @@ export default function Workspace() {
       authFetch(`${apiBase}/agents`).then((response) => response.json()).then((data: { items: Agent[] }) => {
         setAgents(data.items)
         setSelectedAgents(data.items.slice(0, 3).map((agent) => agent.id))
+        setBudgetAgentId((current) => current || data.items[0]?.id || '')
       }),
       authFetch(`${apiBase}/workflow-templates/software-development`).then((response) => response.json())
         .then((data: { workflow: WorkflowGraph }) => {
@@ -195,6 +223,46 @@ export default function Workspace() {
         setRoomId((current) => data.items.some((room) => room.id === current) ? current : data.items[0]?.id || '')
       })
   }, [apiBase, projectId])
+
+  useEffect(() => {
+    setWorkflowDefinitionId('')
+    setPublishedRevisionId('')
+    setDraftVersion(0)
+    setPublishedVersion(0)
+    setPublishedDraftVersion(0)
+    setWorkflowDirty(false)
+    if (!projectId) return
+    void authFetch(`${apiBase}/projects/${encodeURIComponent(projectId)}/workflows`)
+      .then(async (response) => {
+        if (!response.ok) return
+        const data = await response.json() as { items: WorkflowDefinition[] }
+        const latest = data.items[0]
+        if (!latest) return
+        setWorkflowDefinitionId(latest.id)
+        setPublishedRevisionId(latest.currentRevisionId || '')
+        setDraftVersion(latest.draftVersion)
+        setPublishedVersion(latest.publishedVersion)
+        setPublishedDraftVersion(latest.publishedDraftVersion)
+        setWorkflowNodes(latest.workflow.nodes)
+      })
+  }, [apiBase, projectId])
+
+  useEffect(() => {
+    setAgentBudget(null)
+    if (!budgetAgentId) return
+    void authFetch(`${apiBase}/agents/${encodeURIComponent(budgetAgentId)}/budget`)
+      .then(async (response) => {
+        if (!response.ok) return
+        const data = await response.json() as AgentBudget
+        setAgentBudget(data)
+        if (data.budget) {
+          setAgentBudgetTokens(data.budget.tokenLimit)
+          setAgentBudgetUsd(data.budget.costLimitUsd)
+          setAgentBudgetHard(data.budget.hardLimit)
+          setAgentConcurrencyLimit(data.budget.concurrencyLimit)
+        }
+      })
+  }, [apiBase, budgetAgentId])
 
   useEffect(() => {
     setProjectBudget(null)
@@ -449,18 +517,58 @@ export default function Workspace() {
     }
   }
 
+  const workflowGraph = (): WorkflowGraph => ({
+    id: workflowTemplate?.id || 'custom-workflow-v1',
+    name: workflowTemplate?.name || '自定义多 Agent 工作流',
+    version: Math.max(1, publishedVersion + 1),
+    nodes: workflowNodes,
+  })
+
+  const saveWorkflowDraft = async (): Promise<string | null> => {
+    if (!projectId) return null
+    const response = await authFetch(workflowDefinitionId
+      ? `${apiBase}/workflows/${encodeURIComponent(workflowDefinitionId)}/draft`
+      : `${apiBase}/projects/${encodeURIComponent(projectId)}/workflows`, {
+      method: workflowDefinitionId ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workflow: workflowGraph() }),
+    })
+    const data = await response.json().catch(() => null) as WorkflowDefinition & { error?: string } | null
+    if (!response.ok || !data) { setError(data?.error || '保存工作流草稿失败'); return null }
+    setWorkflowDefinitionId(data.id)
+    setDraftVersion(data.draftVersion)
+    setPublishedVersion(data.publishedVersion)
+    setPublishedDraftVersion(data.publishedDraftVersion || 0)
+    setPublishedRevisionId(data.currentRevisionId || '')
+    setWorkflowDirty(false)
+    return data.id
+  }
+
+  const publishWorkflow = async () => {
+    const id = workflowDirty || !workflowDefinitionId ? await saveWorkflowDraft() : workflowDefinitionId
+    if (!id) return
+    const response = await authFetch(`${apiBase}/workflows/${encodeURIComponent(id)}/publish`, { method: 'POST' })
+    const data = await response.json().catch(() => null) as {
+      error?: string; revisionId?: string; publishedVersion?: number; draftVersion?: number; publishedDraftVersion?: number
+    } | null
+    if (!response.ok || !data?.revisionId) return setError(data?.error || '发布工作流版本失败')
+    setPublishedRevisionId(data.revisionId)
+    setPublishedVersion(data.publishedVersion || 0)
+    setDraftVersion(data.draftVersion || draftVersion)
+    setPublishedDraftVersion(data.publishedDraftVersion || data.draftVersion || 0)
+    setWorkflowDirty(false)
+  }
+
   const startWorkflow = async () => {
+    if (!publishedRevisionId || workflowDirty || publishedDraftVersion !== draftVersion) {
+      return setError('请先发布当前工作流草稿，再启动运行')
+    }
     const response = await authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/workflow-runs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         requirement,
-        workflow: {
-          id: workflowTemplate?.id || 'custom-workflow-v1',
-          name: workflowTemplate?.name || '自定义多 Agent 工作流',
-          version: (workflowTemplate?.version || 1) + (workflowNodes === workflowTemplate?.nodes ? 0 : 1),
-          nodes: workflowNodes,
-        },
+        workflowRevisionId: publishedRevisionId,
         tokenBudget: workflowBudgetTokens,
         costBudgetUsd: workflowBudgetUsd,
         hardBudgetLimit: workflowBudgetHard,
@@ -587,6 +695,24 @@ export default function Workspace() {
     else setWorkflowBudget(data)
   }
 
+  const saveAgentBudget = async () => {
+    if (!budgetAgentId) return
+    const response = await authFetch(`${apiBase}/agents/${encodeURIComponent(budgetAgentId)}/budget`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tokenLimit: agentBudgetTokens,
+        costLimitUsd: agentBudgetUsd,
+        hardLimit: agentBudgetHard,
+        warningPercent: 80,
+        concurrencyLimit: agentConcurrencyLimit,
+      }),
+    })
+    const data = await response.json().catch(() => null) as AgentBudget & { error?: string } | null
+    if (!response.ok || !data) return setError(data?.error || '保存 Agent 预算失败')
+    setAgentBudget(data)
+  }
+
   const sendMessage = () => {
     const text = input.trim()
     if (!text) return
@@ -693,7 +819,7 @@ export default function Workspace() {
             <input value={requirement} onChange={(event) => setRequirement(event.target.value)} placeholder="告诉主 Agent 你的目标，它会规划团队与流程…" className="am-input min-w-56 flex-1 py-1.5" />
             <button onClick={() => void syncRoomMembers()} disabled={!roomId || selectedAgents.length === 0} className="am-button-secondary px-3 py-1.5">同步成员</button>
             <button onClick={() => void planTeam()} disabled={!requirement.trim() || planningTeam} className="am-button bg-violet-600 px-3 py-1.5 text-white hover:bg-violet-700">{planningTeam ? '组队中…' : '智能组队'}</button>
-            <button onClick={() => void startWorkflow()} disabled={!roomId || !requirement.trim() || Boolean(workflowRunId)} className="am-button-primary px-3 py-1.5">启动工作流</button>
+            <button onClick={() => void startWorkflow()} disabled={!roomId || !requirement.trim() || Boolean(workflowRunId) || !publishedRevisionId || workflowDirty || publishedDraftVersion !== draftVersion} className="am-button-primary px-3 py-1.5">启动工作流</button>
           </div>
         </div>
       </div>
@@ -754,7 +880,7 @@ export default function Workspace() {
               <div><div className="am-eyebrow">BUDGET GUARDRAILS</div><h3 className="mt-1 font-medium">项目与工作流预算</h3></div>
               <span className="text-xs text-slate-500">80% 预警 · 硬限制采用并发原子预留</span>
             </div>
-            <div className="mt-3 grid gap-3 xl:grid-cols-2">
+            <div className="mt-3 grid gap-3 xl:grid-cols-3">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                 <div className="mb-2 flex items-center justify-between"><span className="text-sm font-semibold">项目总预算</span><span className={`text-xs ${projectBudget?.utilization.warning ? 'text-amber-700' : 'text-slate-500'}`}>{projectBudget?.budget ? `${Math.max(projectBudget.utilization.tokenPercent, projectBudget.utilization.costPercent).toFixed(1)}% 已用` : '尚未设置'}</span></div>
                 <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
@@ -773,12 +899,39 @@ export default function Workspace() {
                 </div>
                 <label className="mt-2 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={workflowBudgetHard} onChange={(event) => setWorkflowBudgetHard(event.target.checked)} />超额时阻止新模型调用</label>
               </div>
+              <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold">Agent 独立预算</span>
+                  <span className={`text-xs ${agentBudget?.utilization.warning ? 'text-amber-700' : 'text-slate-500'}`}>{agentBudget?.budget ? `${Math.max(agentBudget.utilization.tokenPercent, agentBudget.utilization.costPercent).toFixed(1)}% 已用` : '尚未设置'}</span>
+                </div>
+                <select aria-label="预算 Agent" value={budgetAgentId} onChange={(event) => setBudgetAgentId(event.target.value)} className="am-input mb-2 w-full py-1.5 text-xs">
+                  {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} · {agent.category || '未分类'}</option>)}
+                </select>
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="text-[10px] text-slate-500">Token 上限<input aria-label="Agent Token 预算" type="number" min={1} value={agentBudgetTokens} onChange={(event) => setAgentBudgetTokens(Math.max(1, event.target.valueAsNumber || 1))} className="am-input mt-1 w-full py-1.5" /></label>
+                  <label className="text-[10px] text-slate-500">费用 USD<input aria-label="Agent 费用预算" type="number" min={0.01} step={0.01} value={agentBudgetUsd} onChange={(event) => setAgentBudgetUsd(Math.max(0.01, event.target.valueAsNumber || 0.01))} className="am-input mt-1 w-full py-1.5" /></label>
+                  <label className="text-[10px] text-slate-500">最大并发<input aria-label="Agent 最大并发" type="number" min={1} max={100} value={agentConcurrencyLimit} onChange={(event) => setAgentConcurrencyLimit(Math.min(100, Math.max(1, event.target.valueAsNumber || 1)))} className="am-input mt-1 w-full py-1.5" /></label>
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={agentBudgetHard} onChange={(event) => setAgentBudgetHard(event.target.checked)} />超额阻止调用</label>
+                  <button onClick={() => void saveAgentBudget()} disabled={!budgetAgentId} className="am-button-secondary px-3 py-1.5">保存</button>
+                </div>
+                <div className="mt-2 text-[10px] text-slate-500">活跃并发 {agentBudget?.usage.activeConcurrency || 0}/{agentBudget?.budget?.concurrencyLimit || agentConcurrencyLimit} · 调用 {agentBudget?.usage.requests || 0} 次</div>
+              </div>
             </div>
+          </div>}
+          {workflowNodes.length > 0 && !workflowRunId && <div className="am-card mb-3 flex flex-wrap items-center gap-2 border-violet-200 bg-violet-50/40 p-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-slate-900">工作流版本</div>
+              <div className="mt-0.5 text-[11px] text-slate-500">草稿 v{draftVersion || '未保存'} · 已发布 v{publishedVersion || '无'} {draftVersion === 0 ? '· 尚未保存' : workflowDirty || publishedDraftVersion !== draftVersion ? '· 有未发布更改' : '· 当前草稿已发布'}</div>
+            </div>
+            <button onClick={() => void saveWorkflowDraft()} className="am-button-secondary px-3 py-1.5 text-xs">保存草稿</button>
+            <button onClick={() => void publishWorkflow()} className="am-button-primary px-3 py-1.5 text-xs">发布新版本</button>
           </div>}
           {workflowNodes.length > 0 && <WorkflowEditor
             nodes={workflowNodes}
-            onChange={setWorkflowNodes}
-            onReset={() => workflowTemplate && setWorkflowNodes(workflowTemplate.nodes.map((node) => ({ ...node, dependencies: [...node.dependencies], rollbackTargets: [...node.rollbackTargets] })))}
+            onChange={(nodes) => { setWorkflowNodes(nodes); setWorkflowDirty(true) }}
+            onReset={() => workflowTemplate && (() => { setWorkflowNodes(workflowTemplate.nodes.map((node) => ({ ...node, dependencies: [...node.dependencies], rollbackTargets: [...node.rollbackTargets] }))); setWorkflowDirty(true) })()}
             disabled={Boolean(workflowRunId)}
           />}
           {workflowRunId && recoveryIssues.length > 0 && <div className="am-card mb-4 border-amber-300 bg-amber-50/40 p-4">
