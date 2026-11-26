@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Chat as AIChat, useChat } from '@ai-sdk/react'
 import { DefaultChatTransport, type UIMessage } from 'ai'
 import ReactMarkdown from 'react-markdown'
+import { authFetch, authHeaders, isOidcConfigured, logout } from './auth'
 import {
   loadConversationHistory,
   saveConversationHistory,
@@ -71,7 +72,7 @@ function App() {
   // Initialize chat
   const chat = useMemo(() => {
     return new AIChat<UIMessage>({
-      transport: new DefaultChatTransport({ api: backendApiUrl }),
+      transport: new DefaultChatTransport({ api: backendApiUrl, headers: authHeaders }),
       messages: [],
     })
   }, [backendApiUrl])
@@ -84,7 +85,7 @@ function App() {
     const loadAgents = async () => {
       try {
         const agentsApi = backendApiUrl.replace('/chat', '/agents')
-        const response = await fetch(agentsApi)
+        const response = await authFetch(agentsApi)
         if (!response.ok) throw new Error('Failed to load agents')
         const data: AgentListResponse = await response.json()
         setAgents(data.items)
@@ -102,7 +103,7 @@ function App() {
     const loadModels = async () => {
       try {
         const modelsApi = backendApiUrl.replace('/chat', '/models')
-        const response = await fetch(modelsApi)
+        const response = await authFetch(modelsApi)
         if (!response.ok) throw new Error('Failed to load models')
         const data: ModelListResponse = await response.json()
         setModels(data.items)
@@ -145,9 +146,7 @@ function App() {
       { text },
       {
         body: {
-          modelId: agent.modelId,
-          systemPrompt: agent.systemPrompt,
-          temperature: agent.temperature,
+          agentId: agent.id,
         },
       }
     )
@@ -202,7 +201,7 @@ function App() {
     const agentsApi = backendApiUrl.replace('/chat', '/agents')
     setIsCreating(true)
     try {
-      const res = await fetch(agentsApi, {
+      const res = await authFetch(agentsApi, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -220,7 +219,7 @@ function App() {
 
       const created = (await res.json()) as Agent
 
-      const listRes = await fetch(agentsApi)
+      const listRes = await authFetch(agentsApi)
       if (listRes.ok) {
         const data: AgentListResponse = await listRes.json()
         setAgents(data.items)
@@ -242,7 +241,7 @@ function App() {
     setRecommendations([])
     try {
       const recommendApi = backendApiUrl.replace('/chat', '/agents/recommend')
-      const res = await fetch(recommendApi, {
+      const res = await authFetch(recommendApi, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: recommendQuery, topK: 3 }),
@@ -298,6 +297,17 @@ function App() {
           <span className="md:hidden ml-auto text-sm text-gray-500 truncate max-w-[140px]">
             {selectedAgent.name}
           </span>
+        )}
+        <a href="/console" className="ml-auto whitespace-nowrap text-sm font-medium text-teal-800 hover:underline">
+          开发者控制台
+        </a>
+        <a href="/workspace" className="whitespace-nowrap text-sm font-medium text-blue-700 hover:underline">
+          多智能体工作台
+        </a>
+        {isOidcConfigured() && (
+          <button type="button" onClick={() => void logout()} className="text-sm text-gray-600 hover:text-gray-900">
+            退出
+          </button>
         )}
       </header>
 
@@ -657,6 +667,7 @@ function App() {
                   />
                   <button
                     type="submit"
+                    aria-label={isLoading ? '正在发送' : '发送'}
                     disabled={isLoading || !input.trim()}
                     className="self-end px-4 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed whitespace-nowrap text-sm md:text-base shrink-0"
                   >
@@ -697,6 +708,7 @@ function App() {
                   </button>
                   <button
                     type="submit"
+                    aria-label={isLoading ? '正在发送' : '发送'}
                     disabled={isLoading || !input.trim()}
                     className="shrink-0 px-4 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-sm whitespace-nowrap"
                   >

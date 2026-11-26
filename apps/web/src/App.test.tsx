@@ -48,14 +48,14 @@ describe('App', () => {
     render(<App />)
 
     await screen.findAllByText('GPT-4o')
-    const input = screen.getByPlaceholderText('输入消息，支持 Markdown')
+    const input = screen.getByPlaceholderText(/输入消息，支持 Markdown/)
     await user.type(input, 'hello')
     await user.click(screen.getByRole('button', { name: '发送' }))
 
     expect(mockSendMessage).toHaveBeenCalledTimes(1)
     expect(mockSendMessage).toHaveBeenCalledWith(
       { text: 'hello' },
-      { body: { modelId: 'doubao-lite', systemPrompt: 'S', temperature: 0.3 } },
+      { body: { agentId: 'gpt-4o' } },
     )
     expect((input as HTMLInputElement).value).toBe('')
   })
@@ -68,7 +68,7 @@ describe('App', () => {
     const button = screen.getByRole('button', { name: /发送/ })
     expect(button).toBeDisabled()
 
-    const input = screen.getByPlaceholderText('输入消息，支持 Markdown')
+    const input = screen.getByPlaceholderText(/输入消息，支持 Markdown/)
     await user.type(input, 'hello')
     await user.click(button)
     expect(mockSendMessage).not.toHaveBeenCalled()

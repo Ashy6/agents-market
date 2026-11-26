@@ -6,17 +6,27 @@ import {
   embed,
 } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
-import { createAgent, listAgents } from "./data/agents";
+import { createAgent, getAgentById, listAgents } from "./data/agents";
 import { MODEL_LIST, modelList } from "./data/list";
 import { getModel, type RegistryEnv } from "./lib/ai/registry";
 import { checkProviderConfiguration } from "./lib/ai/providers";
 import type { ChatRequestBody } from "./types/chat";
 import agentsVectorStore from "./data/agents-vector-store.json";
+import { SOFTWARE_DEVELOPMENT_WORKFLOW } from "./orchestration/software-development";
+import type { AuthEnv, UserAuthContext } from "./auth";
+import type { ProjectRoomAgent } from "./rooms/project-room-agent";
+import type { ProjectWorkflowParams } from "./workflows/project-workflow";
 
-export type Env = RegistryEnv & {
+export type Env = RegistryEnv & AuthEnv & {
+  DB?: D1Database;
+  ProjectRoomAgent?: DurableObjectNamespace<ProjectRoomAgent>;
+  PROJECT_WORKFLOW?: Workflow<ProjectWorkflowParams>;
+  ARTIFACTS?: R2Bucket;
+  AGENT_INDEX?: VectorizeIndex;
+  GATEWAY_BOOTSTRAP_KEY?: string;
   /**
    * 允许跨域请求的来源列表。
-   * - 空字符串：允许任意来源（会回显请求的 Origin；无 Origin 则为 *）
+   * - 空字符串：只允许同源请求
    * - 逗号分隔：例如 "https://a.com,https://b.com"
    * - 包含 "*"：允许任意来源（返回 *）
    */
@@ -59,20 +69,29 @@ export function getCorsHeaders(
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
-  const allowedOrigin =
-    allowedOrigins.length === 0
-      ? requestOrigin || "*"
-      : allowedOrigins.includes("*")
+  const allowedOrigin = allowedOrigins.includes("*")
       ? "*"
       : requestOrigin && allowedOrigins.includes(requestOrigin)
       ? requestOrigin
-      : allowedOrigins[0];
+      : null;
 
-  return {
-    "Access-Control-Allow-Origin": allowedOrigin,
+  const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Artifact-Type",
+    "Vary": "Origin",
   };
+  if (allowedOrigin) headers["Access-Control-Allow-Origin"] = allowedOrigin;
+  return headers;
+}
+
+export function isCorsOriginAllowed(request: Request, env: Env): boolean {
+  const requestOrigin = request.headers.get("Origin");
+  if (!requestOrigin) return true;
+  const allowedOrigins = (env.CORS_ORIGIN || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  return allowedOrigins.includes("*") || allowedOrigins.includes(requestOrigin);
 }
 
 export function jsonResponse(body: unknown, init?: ResponseInit): Response {
@@ -82,19 +101,14 @@ export function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), { ...init, headers });
 }
 
-export function normalizeTemperature(value: unknown): number | undefined {
-  if (typeof value !== "number") return undefined;
-  if (Number.isNaN(value)) return undefined;
-  return Math.max(0, Math.min(2, value));
-}
-
 export async function handleAgents(
   request: Request,
-  env: Env
+  env: Env,
+  auth: UserAuthContext | null = null,
 ): Promise<Response> {
   const corsHeaders = getCorsHeaders(request, env);
 
-  const items: AgentListItem[] = listAgents().map((a) => ({
+  const items: AgentListItem[] = (await listAgents(env, { organizationId: auth?.organizationId })).map((a) => ({
     id: a.id,
     modelId: a.modelId,
     name: a.name,
@@ -115,9 +129,20 @@ export async function handleModels(
   return jsonResponse(payload, { status: 200, headers: corsHeaders });
 }
 
+export function handleSoftwareDevelopmentWorkflowTemplate(
+  request: Request,
+  env: Env,
+): Response {
+  return jsonResponse(
+    { workflow: SOFTWARE_DEVELOPMENT_WORKFLOW },
+    { status: 200, headers: getCorsHeaders(request, env) },
+  );
+}
+
 export async function handleCreateAgent(
   request: Request,
-  env: Env
+  env: Env,
+  auth: UserAuthContext,
 ): Promise<Response> {
   const corsHeaders = getCorsHeaders(request, env);
 
@@ -132,12 +157,12 @@ export async function handleCreateAgent(
   }
 
   try {
-    const created = createAgent({
+    const created = await createAgent({
       name: body.name,
       modelId: body.modelId,
       systemPrompt: body.systemPrompt,
       temperature: body.temperature,
-    });
+    }, env, { organizationId: auth.organizationId, userId: auth.userId });
 
     const payload: CreateAgentResponseBody = {
       id: created.id,
@@ -239,7 +264,8 @@ export type AgentRecommendResponseBody = {
 
 export async function handleAgentRecommend(
   request: Request,
-  env: Env
+  env: Env,
+  auth: UserAuthContext,
 ): Promise<Response> {
   const corsHeaders = getCorsHeaders(request, env);
 
@@ -276,16 +302,29 @@ export async function handleAgentRecommend(
     value: query,
   });
 
-  type StoreItem = {
-    embedding: number[];
-    metadata: Record<string, string>;
-  };
-  const store = agentsVectorStore as { items: StoreItem[] };
-
-  const scored = store.items.map((item) => ({
-    metadata: item.metadata,
-    score: cosineSim(queryEmbedding, item.embedding),
-  }));
+  let scored: Array<{ metadata: Record<string, string>; score: number }>;
+  if (env.AGENT_INDEX) {
+    const result = await env.AGENT_INDEX.query(queryEmbedding, {
+      topK: Math.min(50, topK * 4),
+      returnMetadata: "all",
+    });
+    scored = result.matches.map((match) => ({
+      metadata: Object.fromEntries(
+        Object.entries(match.metadata ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+      ),
+      score: match.score,
+    }));
+  } else {
+    type StoreItem = {
+      embedding: number[];
+      metadata: Record<string, string>;
+    };
+    const store = agentsVectorStore as { items: StoreItem[] };
+    scored = store.items.map((item) => ({
+      metadata: item.metadata,
+      score: cosineSim(queryEmbedding, item.embedding),
+    }));
+  }
 
   const seen = new Set<string>();
   const top = scored
@@ -297,7 +336,7 @@ export async function handleAgentRecommend(
     })
     .slice(0, topK);
 
-  const allAgents = listAgents();
+  const allAgents = await listAgents(env, { organizationId: auth.organizationId });
   const items: AgentRecommendItem[] = top
     .map((r) => {
       const found = allAgents.find((a) => a.id === r.metadata.agentId);
@@ -321,7 +360,8 @@ export async function handleAgentRecommend(
 
 export async function handleChat(
   request: Request,
-  env: Env
+  env: Env,
+  auth: UserAuthContext,
 ): Promise<Response> {
   const corsHeaders = getCorsHeaders(request, env);
 
@@ -342,33 +382,22 @@ export async function handleChat(
     );
   }
 
-  if (body.modelId !== undefined) {
-    if (typeof body.modelId !== "string" || body.modelId.trim() === "") {
-      return jsonResponse(
-        { error: "Invalid modelId，modelId 不能为空" },
-        { status: 400, headers: corsHeaders }
-      );
-    }
-  }
-
-  const modelId = (body.modelId ?? "doubao-pro-32k").trim();
-
-  if (typeof body.systemPrompt !== "string" || body.systemPrompt.trim() === "") {
+  if (typeof body.agentId !== "string" || body.agentId.trim() === "") {
     return jsonResponse(
-      { error: "Invalid systemPrompt，systemPrompt 不能为空" },
+      { error: "Invalid agentId，agentId 不能为空" },
       { status: 400, headers: corsHeaders }
     );
   }
 
-  const temperature = normalizeTemperature(body.temperature ?? 0.3);
-  if (temperature === undefined) {
+  const agent = await getAgentById(body.agentId.trim(), env, { organizationId: auth.organizationId });
+  if (!agent) {
     return jsonResponse(
-      { error: "Invalid temperature，temperature 必须是 0 到 2 之间的数字" },
-      { status: 400, headers: corsHeaders }
+      { error: "Agent not found，Agent 不存在或已下架" },
+      { status: 404, headers: corsHeaders }
     );
   }
 
-  const systemPrompt = body.systemPrompt.trim();
+  const { modelId, systemPrompt, temperature } = agent;
 
   if (modelId.startsWith("doubao-seedream-")) {
     const stream = createUIMessageStream({

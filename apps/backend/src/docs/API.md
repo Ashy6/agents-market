@@ -26,11 +26,15 @@
 
 - JSON 请求统一使用：`Content-Type: application/json`
 
+### 身份认证
+
+除健康检查、模型目录和公开 Agent 列表外，业务接口使用 `Authorization: Bearer <OIDC access token>`。生产环境验证 issuer、audience、签名和过期时间，并从签名 claim 派生用户、组织和角色。
+
 ### CORS
 
 - 预检请求：任意路径的 `OPTIONS` 返回 `204`，并带上 CORS 相关响应头。
 - 允许来源由环境变量 `CORS_ORIGIN` 控制：
-  - 未配置或为空：允许任意来源（会回显请求的 `Origin`；没有 `Origin` 则返回 `*`）
+  - 未配置或为空：只允许同源请求
   - 逗号分隔：例如 `https://a.com,https://b.com`
   - 含 `*`：允许任意来源（返回 `*`）
 
@@ -114,8 +118,7 @@ export type AgentListResponseBody = {
 
 ### 重要规则
 
-- `modelId` 的取值来自 `items[].modelId`（当前实现里 `id === modelId`）。
-- 调用 `/api/chat` 时，传 `modelId` 会匹配该 agent 的默认 `systemPrompt/temperature`（可被请求体覆盖）。
+- 调用 `/api/chat` 时只传 `agentId`。模型、systemPrompt 和 temperature 由服务端 Agent 版本决定，客户端不能覆盖。
 
 ### curl
 
@@ -290,18 +293,14 @@ import type { UIMessage } from 'ai'
 
 export type ChatRequestBody = {
   messages: UIMessage[]
-  modelId?: string
-  systemPrompt?: string
-  temperature?: number
+  agentId: string
 }
 ```
 
-字段语义与优先级：
+字段语义：
 
 - `messages`：必填。UIMessage 数组。后端只校验它是数组；但随后会被 AI SDK 解析，因此请使用 `ai` 包的 UIMessage 结构。
-- `modelId`：可选。不传则默认选用 `AGENT_LIST[0]`（也就是后端内置列表的第一个 agent）。传了会尝试在 agent 列表中匹配默认 `systemPrompt/temperature`。
-- `systemPrompt`：可选。若传入则覆盖默认 systemPrompt；若两者都没有，则默认 `"你是一个专业的通用智能体。"`。
-- `temperature`：可选。有效范围 `0..2`，会被 clamp；非数字会被忽略（当作未传）。
+- `agentId`：必填，且必须是当前组织可访问的 Agent。服务端忽略客户端伪造的模型、systemPrompt 和 temperature。
 
 特殊行为：
 

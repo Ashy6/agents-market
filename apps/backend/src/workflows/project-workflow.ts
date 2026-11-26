@@ -1,0 +1,267 @@
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import type { Env } from "../api";
+import {
+  SOFTWARE_DEVELOPMENT_WORKFLOW,
+  calculateWorkflowProgress,
+  type NodeStatus,
+} from "../orchestration/software-development";
+
+export type ProjectWorkflowParams = {
+  workflowRunId: string;
+};
+
+type DecisionPayload = {
+  decision: "approved" | "rejected" | "needs_changes";
+  actorId?: string;
+  reason?: string;
+};
+
+type NodeCompletionPayload = {
+  artifactIds?: string[];
+  summary?: string;
+};
+
+export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowParams> {
+  private async updateNode(runId: string, nodeKey: string, status: string, progress = 0): Promise<void> {
+    if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+    const now = new Date().toISOString();
+    await this.env.DB.prepare(
+      `UPDATE node_runs
+          SET status = ?1, progress = ?2, version = version + 1, updated_at = ?3,
+              completed_at = CASE WHEN ?1 = 'succeeded' THEN ?3 ELSE completed_at END
+        WHERE workflow_run_id = ?4 AND node_key = ?5
+          AND attempt = (SELECT MAX(attempt) FROM node_runs WHERE workflow_run_id = ?4 AND node_key = ?5)`,
+    ).bind(status, progress, now, runId, nodeKey).run();
+    const nodes = await this.env.DB.prepare(
+      `SELECT node_key AS nodeKey, status, progress FROM node_runs
+        WHERE workflow_run_id = ?1
+          AND attempt = (SELECT MAX(n2.attempt) FROM node_runs n2
+            WHERE n2.workflow_run_id = node_runs.workflow_run_id AND n2.node_key = node_runs.node_key)`,
+    ).bind(runId).all<{ nodeKey: string; status: NodeStatus; progress: number }>();
+    const statuses = Object.fromEntries(nodes.results.map((node) => [node.nodeKey, node.status]));
+    const nodeProgress = Object.fromEntries(nodes.results.map((node) => [node.nodeKey, node.progress]));
+    const workflowProgress = calculateWorkflowProgress(SOFTWARE_DEVELOPMENT_WORKFLOW, statuses, nodeProgress);
+    await this.env.DB.prepare(
+      `UPDATE workflow_runs SET progress = ?1, updated_at = ?2 WHERE id = ?3`,
+    ).bind(workflowProgress, now, runId).run();
+  }
+
+  private async appendEvent(
+    runId: string,
+    eventType: string,
+    payload: unknown,
+    actorId = "project-workflow",
+  ): Promise<void> {
+    if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+    await this.env.DB.prepare(
+      `INSERT INTO workflow_events
+        (id, workflow_run_id, sequence_no, event_type, actor_type, actor_id, payload_json, created_at)
+       SELECT ?1, ?2, COALESCE(MAX(sequence_no), 0) + 1, ?3, 'system', ?4, ?5, ?6
+         FROM workflow_events WHERE workflow_run_id = ?2`,
+    ).bind(
+      crypto.randomUUID(),
+      runId,
+      eventType,
+      actorId,
+      JSON.stringify(payload),
+      new Date().toISOString(),
+    ).run();
+  }
+
+  private async waitForAgentNode(step: WorkflowStep, runId: string, nodeKey: string, suffix = "initial") {
+    await step.do(`${nodeKey}-${suffix}-ready`, async () => {
+      await this.updateNode(runId, nodeKey, "ready", 0);
+      await this.appendEvent(runId, "node.ready", { nodeKey, suffix });
+      return { nodeKey };
+    });
+    const event = await step.waitForEvent<NodeCompletionPayload>(`${nodeKey}-${suffix}-completed`, {
+      type: `node.completed:${nodeKey}:${suffix}`,
+      timeout: "7 days",
+    });
+    await step.do(`${nodeKey}-${suffix}-commit`, async () => {
+      await this.updateNode(runId, nodeKey, "succeeded", 100);
+      await this.appendEvent(runId, "node.succeeded", { nodeKey, suffix, result: event.payload });
+      return { nodeKey, completed: true };
+    });
+  }
+
+  private async waitForApproval(
+    step: WorkflowStep,
+    runId: string,
+    nodeKey: string,
+    correctionNode: string,
+  ) {
+    for (let round = 1; round <= 5; round += 1) {
+      await step.do(`${nodeKey}-round-${round}-waiting`, async () => {
+        await this.updateNode(runId, nodeKey, "blocked", 0);
+        await this.appendEvent(runId, "approval.requested", { nodeKey, round });
+        return { nodeKey, round };
+      });
+      const event = await step.waitForEvent<DecisionPayload>(`${nodeKey}-round-${round}-decision`, {
+        type: `approval.decision:${nodeKey}`,
+        timeout: "30 days",
+      });
+      if (event.payload.decision === "approved") {
+        await step.do(`${nodeKey}-round-${round}-approved`, async () => {
+          await this.updateNode(runId, nodeKey, "succeeded", 100);
+          await this.appendEvent(runId, "approval.approved", { ...event.payload, round }, event.payload.actorId);
+          return { approved: true };
+        });
+        return;
+      }
+      await step.do(`${nodeKey}-round-${round}-rejected`, async () => {
+        if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+        await this.updateNode(runId, nodeKey, "rejected", 100);
+        await this.appendEvent(runId, "approval.rejected", { ...event.payload, round }, event.payload.actorId);
+        const now = new Date().toISOString();
+        await this.env.DB.prepare(
+          `INSERT INTO node_runs
+            (id, workflow_run_id, node_key, agent_revision_id, attempt, status, progress,
+             input_json, output_json, error_json, version, created_at, updated_at)
+           SELECT ?1, workflow_run_id, node_key, agent_revision_id, attempt + 1,
+                  'pending', 0, input_json, NULL, NULL, 0, ?2, ?2
+             FROM node_runs WHERE workflow_run_id = ?3 AND node_key = ?4
+             ORDER BY attempt DESC LIMIT 1`,
+        ).bind(crypto.randomUUID(), now, runId, correctionNode).run();
+        return { rejected: true };
+      });
+      await this.waitForAgentNode(step, runId, correctionNode, `approval-rework-${round}`);
+    }
+    throw new Error(`${nodeKey} exceeded five approval revisions`);
+  }
+
+  private async runReview(
+    step: WorkflowStep,
+    runId: string,
+    reviewNode: string,
+    correctionNode: string,
+  ) {
+    for (let round = 1; round <= 5; round += 1) {
+      await step.do(`${reviewNode}-round-${round}-ready`, async () => {
+        await this.updateNode(runId, reviewNode, "reviewing", (round - 1) * 20);
+        await this.appendEvent(runId, "review.requested", { nodeKey: reviewNode, round });
+        return { round };
+      });
+      const event = await step.waitForEvent<DecisionPayload>(`${reviewNode}-round-${round}-result`, {
+        type: `review.result:${reviewNode}:${round}`,
+        timeout: "7 days",
+      });
+      await step.do(`${reviewNode}-round-${round}-record`, async () => {
+        if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+        const node = await this.env.DB.prepare(
+          `SELECT id FROM node_runs WHERE workflow_run_id = ?1 AND node_key = ?2 ORDER BY attempt DESC LIMIT 1`,
+        ).bind(runId, reviewNode).first<{ id: string }>();
+        if (!node) throw new Error(`Missing node run: ${reviewNode}`);
+        await this.env.DB.prepare(
+          `INSERT INTO review_results
+            (id, node_run_id, reviewer_agent_revision_id, round_no, verdict, findings_json, created_at)
+           VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6)
+           ON CONFLICT(node_run_id, round_no) DO NOTHING`,
+        ).bind(
+          `${node.id}:${round}`,
+          node.id,
+          round,
+          event.payload.decision,
+          JSON.stringify({ reason: event.payload.reason }),
+          new Date().toISOString(),
+        ).run();
+        return { recorded: true };
+      });
+      if (event.payload.decision === "approved") {
+        await step.do(`${reviewNode}-approved`, async () => {
+          await this.updateNode(runId, reviewNode, "succeeded", 100);
+          return { approved: true };
+        });
+        return;
+      }
+      await step.do(`${correctionNode}-rework-${round}-attempt`, async () => {
+        if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+        const now = new Date().toISOString();
+        await this.env.DB.prepare(
+          `INSERT INTO node_runs
+            (id, workflow_run_id, node_key, agent_revision_id, attempt, status, progress,
+             input_json, output_json, error_json, version, created_at, updated_at)
+           SELECT ?1, workflow_run_id, node_key, agent_revision_id, attempt + 1,
+                  'pending', 0, input_json, NULL, NULL, 0, ?2, ?2
+             FROM node_runs WHERE workflow_run_id = ?3 AND node_key = ?4
+             ORDER BY attempt DESC LIMIT 1`,
+        ).bind(crypto.randomUUID(), now, runId, correctionNode).run();
+        await this.appendEvent(runId, "node.rolled_back", {
+          from: reviewNode,
+          to: correctionNode,
+          reviewRound: round,
+        });
+        return { attemptCreated: true };
+      });
+      await this.waitForAgentNode(step, runId, correctionNode, `rework-${round}`);
+    }
+
+    await step.do(`${reviewNode}-max-rounds`, async () => {
+      await this.updateNode(runId, reviewNode, "blocked", 100);
+      await this.appendEvent(runId, "review.max_rounds_reached", { nodeKey: reviewNode, rounds: 5 });
+      return { blocked: true };
+    });
+    const override = await step.waitForEvent<DecisionPayload>(`${reviewNode}-owner-override`, {
+      type: `review.owner-decision:${reviewNode}`,
+      timeout: "30 days",
+    });
+    if (override.payload.decision !== "approved") throw new Error(`${reviewNode} stopped after five rounds`);
+    await step.do(`${reviewNode}-owner-approved`, async () => {
+      await this.updateNode(runId, reviewNode, "succeeded", 100);
+      await this.appendEvent(runId, "review.owner_override", override.payload, override.payload.actorId);
+      return { approved: true };
+    });
+  }
+
+  async run(event: Readonly<WorkflowEvent<ProjectWorkflowParams>>, step: WorkflowStep): Promise<unknown> {
+    const runId = event.payload.workflowRunId;
+    await step.do("workflow-start", async () => {
+      if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+      await this.env.DB.prepare(
+        `UPDATE workflow_runs SET status = 'running', started_at = ?1, updated_at = ?1 WHERE id = ?2`,
+      ).bind(new Date().toISOString(), runId).run();
+      await this.appendEvent(runId, "workflow.started", {});
+      return { runId };
+    });
+
+    try {
+      await this.waitForAgentNode(step, runId, "prd");
+      await this.waitForApproval(step, runId, "prd_approval", "prd");
+      await this.waitForAgentNode(step, runId, "technical_design");
+      await this.waitForApproval(step, runId, "technical_approval", "technical_design");
+      await this.runReview(step, runId, "design_review", "technical_design");
+      await Promise.all([
+        this.waitForAgentNode(step, runId, "frontend"),
+        this.waitForAgentNode(step, runId, "backend"),
+      ]);
+      await this.waitForAgentNode(step, runId, "integration");
+      await this.runReview(step, runId, "delivery_review", "integration");
+      await this.waitForApproval(step, runId, "owner_acceptance", "integration");
+
+      await step.do("workflow-complete", async () => {
+        if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+        const now = new Date().toISOString();
+        await this.env.DB.prepare(
+          `UPDATE workflow_runs SET status = 'succeeded', progress = 100,
+            completed_at = ?1, updated_at = ?1 WHERE id = ?2`,
+        ).bind(now, runId).run();
+        await this.appendEvent(runId, "workflow.succeeded", {});
+        return { runId, status: "succeeded" };
+      });
+      return { runId, status: "succeeded" };
+    } catch (error) {
+      await step.do("workflow-failed", async () => {
+        if (!this.env.DB) return { failed: true };
+        const now = new Date().toISOString();
+        await this.env.DB.prepare(
+          `UPDATE workflow_runs SET status = 'failed', completed_at = ?1, updated_at = ?1 WHERE id = ?2`,
+        ).bind(now, runId).run();
+        await this.appendEvent(runId, "workflow.failed", {
+          message: error instanceof Error ? error.message : "Workflow failed",
+        });
+        return { failed: true };
+      });
+      throw error;
+    }
+  }
+}

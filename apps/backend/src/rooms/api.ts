@@ -1,0 +1,246 @@
+import type { Env } from "../api";
+import type { UserAuthContext } from "../auth";
+import { getAgentById } from "../data/agents";
+import { SOFTWARE_DEVELOPMENT_WORKFLOW } from "../orchestration/software-development";
+import type { RoomAgentMember } from "./turn-router";
+import { getRoomAccess } from "./access";
+
+function response(body: unknown, status = 200): Response {
+  return Response.json(body, { status });
+}
+
+async function jsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const value = await request.json();
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function createProject(request: Request, env: Env, auth: UserAuthContext): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  const body = await jsonObject(request);
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  if (!name) return response({ error: "Project name is required" }, 400);
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO projects
+      (id, organization_id, name, status, created_by, created_at, updated_at)
+     VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?5)`,
+  ).bind(id, auth.organizationId, name, auth.userId, now).run();
+  return response({ id, name, status: "active" }, 201);
+}
+
+export async function listProjects(env: Env, auth: UserAuthContext): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  const result = await env.DB.prepare(
+    `SELECT id, name, status, created_at AS createdAt, updated_at AS updatedAt
+       FROM projects WHERE organization_id = ?1 ORDER BY updated_at DESC`,
+  ).bind(auth.organizationId).all();
+  return response({ items: result.results });
+}
+
+export async function listProjectRooms(env: Env, auth: UserAuthContext, projectId: string): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  const result = await env.DB.prepare(
+    `SELECT r.id, r.name, r.created_at AS createdAt, r.updated_at AS updatedAt
+       FROM project_rooms r
+       JOIN projects p ON p.id = r.project_id
+      WHERE r.project_id = ?1 AND p.organization_id = ?2
+      ORDER BY r.updated_at DESC`,
+  ).bind(projectId, auth.organizationId).all();
+  return response({ items: result.results });
+}
+
+export async function createProjectRoom(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  projectId: string,
+): Promise<Response> {
+  if (!env.DB || !env.ProjectRoomAgent) return response({ error: "D1 and ProjectRoomAgent bindings are required" }, 503);
+  const project = await env.DB.prepare(
+    `SELECT id FROM projects WHERE id = ?1 AND organization_id = ?2 AND status = 'active'`,
+  ).bind(projectId, auth.organizationId).first<{ id: string }>();
+  if (!project) return response({ error: "Project not found" }, 404);
+
+  const body = await jsonObject(request);
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  const rawAgentIds = Array.isArray(body?.agentIds) ? body.agentIds : [];
+  const agentIds = [...new Set(rawAgentIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  if (!name) return response({ error: "Room name is required" }, 400);
+  if (agentIds.length === 0) return response({ error: "At least one agentId is required" }, 400);
+
+  for (const agentId of agentIds) {
+    if (!await getAgentById(agentId, env, { organizationId: auth.organizationId })) {
+      return response({ error: `Agent not found: ${agentId}` }, 400);
+    }
+  }
+
+  const roomId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const members: RoomAgentMember[] = agentIds.map((agentId, index) => ({
+    agentId,
+    workflowOrder: index,
+    active: true,
+  }));
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO project_rooms
+        (id, project_id, name, coordinator_agent_id, created_by, created_at, updated_at)
+       VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5)`,
+    ).bind(roomId, projectId, name, auth.userId, now),
+    ...members.map((member) => env.DB!.prepare(
+      `INSERT INTO room_agent_assignments
+        (room_id, agent_id, workflow_order, active, joined_at)
+       VALUES (?1, ?2, ?3, 1, ?4)`,
+    ).bind(roomId, member.agentId, member.workflowOrder, now)),
+  ]);
+  await env.ProjectRoomAgent.getByName(roomId).configureMembers(members);
+  return response({
+    id: roomId,
+    projectId,
+    name,
+    members,
+    socketPath: `/agent-rooms/ProjectRoomAgent/${roomId}`,
+  }, 201);
+}
+
+export async function createWorkflowRun(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  roomId: string,
+): Promise<Response> {
+  if (!env.DB || !env.PROJECT_WORKFLOW) return response({ error: "D1 and PROJECT_WORKFLOW bindings are required" }, 503);
+  const access = await getRoomAccess(env.DB, roomId, auth.userId);
+  if (!access || access.organizationId !== auth.organizationId) return response({ error: "Room not found" }, 404);
+  if (access.role === "viewer") return response({ error: "Viewer role cannot start workflows" }, 403);
+
+  const room = await env.DB.prepare(
+    `SELECT r.project_id AS projectId FROM project_rooms r WHERE r.id = ?1`,
+  ).bind(roomId).first<{ projectId: string }>();
+  if (!room) return response({ error: "Room not found" }, 404);
+
+  const body = await jsonObject(request);
+  const requirement = typeof body?.requirement === "string" ? body.requirement.trim() : "";
+  if (!requirement) return response({ error: "Project requirement is required" }, 400);
+  if (requirement.length > 20_000) return response({ error: "Project requirement is too long" }, 413);
+
+  const definitionId = crypto.randomUUID();
+  const revisionId = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const nodeStatements = SOFTWARE_DEVELOPMENT_WORKFLOW.nodes.map((node) => env.DB!.prepare(
+    `INSERT INTO node_runs
+      (id, workflow_run_id, node_key, agent_revision_id, attempt, status, progress,
+       input_json, output_json, error_json, version, created_at, updated_at)
+     VALUES (?1, ?2, ?3, NULL, 1, 'pending', 0, '{}', NULL, NULL, 0, ?4, ?4)`,
+  ).bind(
+    crypto.randomUUID(),
+    runId,
+    node.key,
+    now,
+  ));
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO workflow_definitions
+        (id, project_id, name, current_revision_id, created_by, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`,
+    ).bind(definitionId, room.projectId, SOFTWARE_DEVELOPMENT_WORKFLOW.name, revisionId, auth.userId, now),
+    env.DB.prepare(
+      `INSERT INTO workflow_revisions
+        (id, workflow_id, revision_no, graph_json, created_by, created_at)
+       VALUES (?1, ?2, 1, ?3, ?4, ?5)`,
+    ).bind(revisionId, definitionId, JSON.stringify(SOFTWARE_DEVELOPMENT_WORKFLOW), auth.userId, now),
+    env.DB.prepare(
+      `INSERT INTO workflow_runs
+        (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at)
+       VALUES (?1, ?2, ?3, 'queued', 0, ?4, ?5, ?5)`,
+    ).bind(runId, revisionId, roomId, auth.userId, now),
+    ...nodeStatements,
+    env.DB.prepare(
+      `UPDATE node_runs SET input_json = ?1 WHERE workflow_run_id = ?2 AND node_key = 'prd' AND attempt = 1`,
+    ).bind(JSON.stringify({ requirement }), runId),
+  ]);
+  await env.PROJECT_WORKFLOW.create({ id: runId, params: { workflowRunId: runId } });
+  return response({ id: runId, roomId, status: "queued" }, 202);
+}
+
+export async function sendWorkflowEvent(
+  request: Request,
+  env: Env,
+  actor: { kind: "user"; auth: UserAuthContext } | { kind: "internal"; subject: string },
+  runId: string,
+): Promise<Response> {
+  if (!env.DB || !env.PROJECT_WORKFLOW) return response({ error: "D1 and PROJECT_WORKFLOW bindings are required" }, 503);
+  const run = await env.DB.prepare(
+    `SELECT wr.id, p.organization_id AS organizationId
+       FROM workflow_runs wr
+       JOIN project_rooms r ON r.id = wr.room_id
+       JOIN projects p ON p.id = r.project_id
+      WHERE wr.id = ?1`,
+  ).bind(runId).first<{ id: string; organizationId: string }>();
+  if (!run || (actor.kind === "user" && run.organizationId !== actor.auth.organizationId)) {
+    return response({ error: "Workflow run not found" }, 404);
+  }
+  const body = await jsonObject(request);
+  const type = typeof body?.type === "string" ? body.type.trim() : "";
+  if (!type || !body || !("payload" in body)) return response({ error: "type and payload are required" }, 400);
+  let payload = body.payload;
+  if (actor.kind === "user") {
+    const isOwnerDecision = type.startsWith("approval.decision:") || type.startsWith("review.owner-decision:");
+    if (!isOwnerDecision) return response({ error: "Users cannot submit Agent execution events" }, 403);
+    const decision = payload && typeof payload === "object"
+      ? (payload as Record<string, unknown>).decision
+      : undefined;
+    if (decision !== "approved" && decision !== "rejected") {
+      return response({ error: "User decision must be approved or rejected" }, 400);
+    }
+    payload = {
+      decision,
+      actorId: actor.auth.userId,
+      reason: typeof (body.payload as Record<string, unknown>).reason === "string"
+        ? (body.payload as Record<string, unknown>).reason
+        : undefined,
+    };
+  }
+  const instance = await env.PROJECT_WORKFLOW.get(runId);
+  await instance.sendEvent({ type, payload });
+  return response({ accepted: true }, 202);
+}
+
+export async function getWorkflowRun(
+  env: Env,
+  auth: UserAuthContext,
+  runId: string,
+): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  const run = await env.DB.prepare(
+    `SELECT wr.id, wr.status, wr.progress, wr.room_id AS roomId,
+            wr.created_at AS createdAt, wr.updated_at AS updatedAt
+       FROM workflow_runs wr
+       JOIN project_rooms r ON r.id = wr.room_id
+       JOIN projects p ON p.id = r.project_id
+      WHERE wr.id = ?1 AND p.organization_id = ?2`,
+  ).bind(runId, auth.organizationId).first();
+  if (!run) return response({ error: "Workflow run not found" }, 404);
+  const [nodes, events] = await Promise.all([
+    env.DB.prepare(
+      `SELECT node_key AS nodeKey, attempt, status, progress, error_json AS errorJson,
+              started_at AS startedAt, completed_at AS completedAt, updated_at AS updatedAt
+         FROM node_runs WHERE workflow_run_id = ?1 ORDER BY created_at ASC, attempt DESC`,
+    ).bind(runId).all(),
+    env.DB.prepare(
+      `SELECT sequence_no AS sequenceNo, event_type AS eventType, actor_type AS actorType,
+              actor_id AS actorId, payload_json AS payloadJson, created_at AS createdAt
+         FROM workflow_events WHERE workflow_run_id = ?1 ORDER BY sequence_no DESC LIMIT 100`,
+    ).bind(runId).all(),
+  ]);
+  return response({ run, nodes: nodes.results, events: events.results });
+}

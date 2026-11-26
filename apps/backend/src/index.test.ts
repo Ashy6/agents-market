@@ -28,6 +28,7 @@ type CreateAgentInput = {
 
 type MockedAgents = {
   listAgents: () => AgentConfig[]
+  getAgentById: (agentId: string) => AgentConfig | undefined
   createAgent: (input: CreateAgentInput) => AgentConfig
   AGENT_LIST: AgentConfig[]
 }
@@ -75,6 +76,9 @@ async function setupWorker(overrides?: {
   const agents: MockedAgents = {
     AGENT_LIST: defaultAgentList,
     listAgents: overrides?.agents?.listAgents ?? jest.fn(() => defaultAgentList),
+    getAgentById:
+      overrides?.agents?.getAgentById ??
+      jest.fn((agentId: string) => defaultAgentList.find((agent) => agent.id === agentId)),
     createAgent:
       overrides?.agents?.createAgent ??
       jest.fn(() => {
@@ -86,6 +90,8 @@ async function setupWorker(overrides?: {
 
   jest.unstable_mockModule('ai', () => ({
     streamText: ai.streamText,
+    generateText: jest.fn(),
+    embed: jest.fn(),
     convertToModelMessages: ai.convertToModelMessages,
     createUIMessageStream: ai.createUIMessageStream,
     createUIMessageStreamResponse: ai.createUIMessageStreamResponse,
@@ -97,6 +103,7 @@ async function setupWorker(overrides?: {
 
   jest.unstable_mockModule('./data/agents', () => ({
     listAgents: agents.listAgents,
+    getAgentById: agents.getAgentById,
     createAgent: agents.createAgent,
     AGENT_LIST: agents.AGENT_LIST,
   }))
@@ -150,9 +157,20 @@ describe('workers backend', () => {
       method: 'OPTIONS',
       headers: { Origin: 'http://example.com' },
     })
-    const res = await worker.fetch(req, {})
+    const res = await worker.fetch(req, { CORS_ORIGIN: 'http://example.com' })
     expect(res.status).toBe(204)
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+  })
+
+  test('rejects an origin that is not explicitly configured', async () => {
+    const { worker } = await setupWorker()
+    const req = new Request('http://localhost/chat', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://untrusted.example' },
+    })
+    const res = await worker.fetch(req, {})
+    expect(res.status).toBe(403)
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull()
   })
 
   test('POST /chat rejects invalid JSON', async () => {
@@ -191,19 +209,19 @@ describe('workers backend', () => {
     await expect(res.json()).resolves.toEqual({ error: 'Invalid messages，messages 必须是数组' })
   })
 
-  test('POST /chat rejects empty modelId', async () => {
+  test('POST /chat rejects empty agentId', async () => {
     const { worker } = await setupWorker()
     const req = new Request('http://localhost/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         messages: [{ id: '1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
-        modelId: '',
+        agentId: '',
       }),
     })
     const res = await worker.fetch(req, {})
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: 'Invalid modelId，modelId 不能为空' })
+    await expect(res.json()).resolves.toEqual({ error: 'Invalid agentId，agentId 不能为空' })
   })
 
   test('POST /chat streams UI message protocol and applies CORS', async () => {
@@ -224,9 +242,7 @@ describe('workers backend', () => {
           { id: 'u1', role: 'user', parts: [{ type: 'text', text: '你好' }] },
           { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: '...' }] },
         ],
-        modelId: 'gpt-4o',
-        systemPrompt: 'SYS',
-        temperature: 0.2,
+        agentId: 'code-assistant',
       }),
     })
 
@@ -240,7 +256,7 @@ describe('workers backend', () => {
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173')
 
     const streamTextArgs = ai.streamText.mock.calls[0][0] as { system?: string; temperature?: number }
-    expect(streamTextArgs.system).toBe('SYS')
+    expect(streamTextArgs.system).toBe('S')
     expect(streamTextArgs.temperature).toBe(0.2)
     expect(registry.getModel).toHaveBeenCalledWith('gpt-4o', expect.objectContaining({ CORS_ORIGIN: 'http://localhost:5173' }))
 
@@ -249,23 +265,21 @@ describe('workers backend', () => {
     expect(convertArgs[0]).not.toHaveProperty('id')
   })
 
-  test('POST /chat rejects missing systemPrompt', async () => {
+  test('POST /chat rejects missing agentId', async () => {
     const { worker } = await setupWorker()
     const req = new Request('http://localhost/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         messages: [{ id: '1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
-        modelId: 'gpt-4o',
-        temperature: 0.2,
       }),
     })
     const res = await worker.fetch(req, {})
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: 'Invalid systemPrompt，systemPrompt 不能为空' })
+    await expect(res.json()).resolves.toEqual({ error: 'Invalid agentId，agentId 不能为空' })
   })
 
-  test('POST /chat defaults temperature to 0.3 when missing', async () => {
+  test('POST /chat uses the backend-owned agent configuration', async () => {
     const { worker, ai, registry } = await setupWorker({
       registry: {
         getModel: jest.fn(() => ({})),
@@ -276,41 +290,35 @@ describe('workers backend', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         messages: [{ id: '1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
-        modelId: 'gpt-4o',
-        systemPrompt: 'SYS',
+        agentId: 'code-assistant',
+        modelId: 'nope',
+        systemPrompt: 'CLIENT MUST NOT WIN',
+        temperature: 2,
       }),
     })
     const res = await worker.fetch(req, { OPENAI_API_KEY: 'k' })
     expect(res.status).toBe(200)
     expect(registry.getModel).toHaveBeenCalledWith('gpt-4o', expect.any(Object))
 
-    const streamTextArgs = ai.streamText.mock.calls[0][0] as { temperature?: number }
-    expect(streamTextArgs.temperature).toBe(0.3)
+    const streamTextArgs = ai.streamText.mock.calls[0][0] as { temperature?: number; system?: string }
+    expect(streamTextArgs.temperature).toBe(0.2)
+    expect(streamTextArgs.system).toBe('S')
   })
 
-  test('POST /chat defaults modelId to doubao-pro-32k when missing', async () => {
-    const { worker, registry } = await setupWorker({
-      registry: {
-        getModel: jest.fn(() => ({})),
-      },
-    })
-
+  test('POST /chat rejects an unknown agentId', async () => {
+    const { worker } = await setupWorker()
     const req = new Request('http://localhost/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         messages: [{ id: '1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
-        systemPrompt: 'SYS',
-        temperature: 0.2,
+        agentId: 'missing-agent',
       }),
     })
 
-    const res = await worker.fetch(req, {
-      VOLCENGINE_BASE_URL: 'http://example.com',
-      VOLCENGINE_API_KEY: 'k',
-    })
-    expect(res.status).toBe(200)
-    expect(registry.getModel).toHaveBeenCalledWith('doubao-pro-32k', expect.any(Object))
+    const res = await worker.fetch(req, {})
+    expect(res.status).toBe(404)
+    await expect(res.json()).resolves.toEqual({ error: 'Agent not found，Agent 不存在或已下架' })
   })
 
   test('GET /models returns model list', async () => {
@@ -409,12 +417,21 @@ describe('workers backend', () => {
     await expect(res.json()).resolves.toEqual({ error: 'Invalid name' })
   })
 
-  test('POST /chat rejects unknown modelId', async () => {
+  test('POST /chat rejects an invalid model configured on the selected agent', async () => {
     const { worker, registry } = await setupWorker({
       registry: {
         getModel: jest.fn(() => {
           throw new Error('Unknown modelId: nope. Available: gpt-4o, doubao-pro-32k, doubao-lite')
         }),
+      },
+      agents: {
+        getAgentById: jest.fn(() => ({
+          id: 'broken-agent',
+          name: 'Broken',
+          modelId: 'nope',
+          systemPrompt: 'SYS',
+          temperature: 0.2,
+        })),
       },
     })
     const req = new Request('http://localhost/chat', {
@@ -422,9 +439,7 @@ describe('workers backend', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         messages: [{ id: '1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
-        modelId: 'nope',
-        systemPrompt: 'SYS',
-        temperature: 0.2,
+        agentId: 'broken-agent',
       }),
     })
     const res = await worker.fetch(req, {
@@ -453,9 +468,7 @@ describe('workers backend', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         messages: [{ id: '1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
-        modelId: 'gpt-4o',
-        systemPrompt: 'SYS',
-        temperature: 0.2,
+        agentId: 'code-assistant',
       }),
     })
     const res = await worker.fetch(req, {
@@ -479,8 +492,7 @@ describe('workers backend', () => {
   test('API.md exists and mentions /api/chat', async () => {
     const fs = await import('node:fs/promises')
     const path = await import('node:path')
-    const url = await import('node:url')
-    const apiPath = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), 'docs', 'API.md')
+    const apiPath = path.resolve(process.cwd(), 'src', 'docs', 'API.md')
     const content = await fs.readFile(apiPath, 'utf8')
     expect(content).toContain('/api/chat')
   })

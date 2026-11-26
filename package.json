@@ -2,10 +2,12 @@
   "name": "agents-market",
   "private": true,
   "version": "0.1.0",
+  "engines": {
+    "node": ">=20"
+  },
   "workspaces": [
     "apps/web",
-    "apps/backend",
-    "apps/agents"
+    "apps/backend"
   ],
   "scripts": {
     "dev:backend": "npm run dev -w apps/backend",

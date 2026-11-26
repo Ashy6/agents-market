@@ -1,0 +1,248 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { authFetch } from './auth'
+
+type Agent = { id: string; name: string; modelId: string }
+type Project = { id: string; name: string }
+type Room = { id: string; name: string; socketPath?: string }
+type WorkflowNode = { key: string; name: string; kind: string; parallelGroup?: string }
+type NodeRun = { nodeKey: string; status: string; progress: number }
+type RoomMessage = { type: string; [key: string]: unknown }
+
+const statusColor: Record<string, string> = {
+  succeeded: 'bg-emerald-500 text-white',
+  running: 'bg-blue-500 text-white',
+  reviewing: 'bg-violet-500 text-white',
+  ready: 'bg-amber-400 text-slate-950',
+  blocked: 'bg-orange-500 text-white',
+  rejected: 'bg-red-500 text-white',
+  failed: 'bg-red-700 text-white',
+  pending: 'bg-slate-200 text-slate-600',
+}
+
+export default function Workspace() {
+  const chatApi = import.meta.env.VITE_BACKEND_CHAT_API || '/api/chat'
+  const apiBase = chatApi.replace(/\/chat$/, '')
+  const [agents, setAgents] = useState<Agent[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
+  const [projectId, setProjectId] = useState('')
+  const [rooms, setRooms] = useState<Room[]>([])
+  const [roomId, setRoomId] = useState('')
+  const [projectName, setProjectName] = useState('')
+  const [roomName, setRoomName] = useState('')
+  const [selectedAgents, setSelectedAgents] = useState<string[]>([])
+  const [workflowNodes, setWorkflowNodes] = useState<WorkflowNode[]>([])
+  const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
+  const [workflowRunId, setWorkflowRunId] = useState('')
+  const [requirement, setRequirement] = useState('')
+  const [workflowStatus, setWorkflowStatus] = useState('not_started')
+  const [workflowProgress, setWorkflowProgress] = useState(0)
+  const [target, setTarget] = useState('all')
+  const [input, setInput] = useState('')
+  const [messages, setMessages] = useState<RoomMessage[]>([])
+  const [error, setError] = useState('')
+  const socketRef = useRef<WebSocket | null>(null)
+
+  const runByKey = useMemo(() => new Map(nodeRuns.map((node) => [node.nodeKey, node])), [nodeRuns])
+
+  const loadProjects = async () => {
+    const response = await authFetch(`${apiBase}/projects`)
+    if (!response.ok) return
+    const data = await response.json() as { items: Project[] }
+    setProjects(data.items)
+    setProjectId((current) => current || data.items[0]?.id || '')
+  }
+
+  useEffect(() => {
+    void Promise.all([
+      authFetch(`${apiBase}/agents`).then((response) => response.json()).then((data: { items: Agent[] }) => {
+        setAgents(data.items)
+        setSelectedAgents(data.items.slice(0, 3).map((agent) => agent.id))
+      }),
+      authFetch(`${apiBase}/workflow-templates/software-development`).then((response) => response.json())
+        .then((data: { workflow: { nodes: WorkflowNode[] } }) => setWorkflowNodes(data.workflow.nodes)),
+      loadProjects(),
+    ]).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '加载工作台失败'))
+  }, [])
+
+  useEffect(() => {
+    if (!projectId) { setRooms([]); return }
+    void authFetch(`${apiBase}/projects/${encodeURIComponent(projectId)}/rooms`)
+      .then((response) => response.json())
+      .then((data: { items: Room[] }) => {
+        setRooms(data.items)
+        setRoomId((current) => data.items.some((room) => room.id === current) ? current : data.items[0]?.id || '')
+      })
+  }, [apiBase, projectId])
+
+  useEffect(() => {
+    socketRef.current?.close()
+    if (!roomId) return
+    let cancelled = false
+    void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/socket-token`, { method: 'POST' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('无法获取群聊连接令牌')
+        return response.json() as Promise<{ token: string }>
+      })
+      .then(({ token }) => {
+        if (cancelled) return
+        const backend = new URL(chatApi, window.location.origin)
+        const socketUrl = new URL(`/agent-rooms/ProjectRoomAgent/${encodeURIComponent(roomId)}`, backend.origin)
+        socketUrl.protocol = backend.protocol === 'https:' ? 'wss:' : 'ws:'
+        socketUrl.searchParams.set('socket_token', token)
+        const socket = new WebSocket(socketUrl)
+        socket.onmessage = (event) => {
+          try { setMessages((current) => [...current, JSON.parse(event.data) as RoomMessage]) } catch { /* ignore malformed */ }
+        }
+        socket.onerror = () => setError('群聊 WebSocket 连接失败')
+        socketRef.current = socket
+      })
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '群聊连接失败'))
+    return () => { cancelled = true; socketRef.current?.close() }
+  }, [apiBase, chatApi, roomId])
+
+  useEffect(() => {
+    if (!workflowRunId) return
+    const refresh = async () => {
+      const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}`)
+      if (!response.ok) return
+      const data = await response.json() as {
+        run: { status: string; progress: number }
+        nodes: NodeRun[]
+      }
+      setWorkflowStatus(data.run.status)
+      setWorkflowProgress(data.run.progress)
+      setNodeRuns(data.nodes)
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 3000)
+    return () => window.clearInterval(timer)
+  }, [apiBase, workflowRunId])
+
+  const createNewProject = async () => {
+    const response = await authFetch(`${apiBase}/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: projectName }),
+    })
+    if (!response.ok) return setError('创建项目失败')
+    const project = await response.json() as Project
+    setProjects((current) => [project, ...current])
+    setProjectId(project.id)
+    setProjectName('')
+  }
+
+  const createNewRoom = async () => {
+    const response = await authFetch(`${apiBase}/projects/${encodeURIComponent(projectId)}/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: roomName, agentIds: selectedAgents }),
+    })
+    if (!response.ok) return setError('创建群聊失败')
+    const room = await response.json() as Room
+    setRooms((current) => [room, ...current])
+    setRoomId(room.id)
+    setRoomName('')
+  }
+
+  const startWorkflow = async () => {
+    const response = await authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/workflow-runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requirement }),
+    })
+    if (!response.ok) return setError('启动工作流失败')
+    const run = await response.json() as { id: string; status: string }
+    setWorkflowRunId(run.id)
+    setWorkflowStatus(run.status)
+  }
+
+  const sendMessage = () => {
+    const text = input.trim()
+    if (!text || socketRef.current?.readyState !== WebSocket.OPEN) return
+    socketRef.current.send(JSON.stringify({
+      type: 'user-message',
+      messageId: crypto.randomUUID(),
+      text,
+      mentions: [target],
+    }))
+    setInput('')
+  }
+
+  const decide = async (nodeKey: string, decision: 'approved' | 'rejected') => {
+    await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: `approval.decision:${nodeKey}`, payload: { decision } }),
+    })
+  }
+
+  return (
+    <div className="h-screen bg-slate-100 text-slate-900 flex flex-col">
+      <header className="h-16 bg-slate-950 text-white px-5 flex items-center gap-4">
+        <a href="/" className="font-semibold">Agent Market</a>
+        <span className="text-slate-400">多智能体工作台</span>
+        <a href="/console" className="ml-auto text-sm text-cyan-300">开发者控制台</a>
+      </header>
+      {error && <div className="bg-red-100 text-red-800 px-4 py-2 text-sm">{error}</div>}
+      <div className="p-3 bg-white border-b flex flex-wrap gap-2 items-center">
+        <select value={projectId} onChange={(event) => setProjectId(event.target.value)} className="border rounded px-2 py-1.5">
+          <option value="">选择项目</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </select>
+        <input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="新项目名称" className="border rounded px-2 py-1.5" />
+        <button onClick={() => void createNewProject()} disabled={!projectName.trim()} className="bg-slate-800 text-white rounded px-3 py-1.5 disabled:opacity-40">创建项目</button>
+        <select value={roomId} onChange={(event) => setRoomId(event.target.value)} className="border rounded px-2 py-1.5">
+          <option value="">选择群聊</option>{rooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
+        </select>
+        <input value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="新群聊名称" className="border rounded px-2 py-1.5" />
+        <button onClick={() => void createNewRoom()} disabled={!projectId || !roomName.trim() || selectedAgents.length === 0} className="bg-blue-600 text-white rounded px-3 py-1.5 disabled:opacity-40">创建群聊</button>
+        <input value={requirement} onChange={(event) => setRequirement(event.target.value)} placeholder="项目基础需求（启动工作流必填）" className="min-w-72 flex-1 border rounded px-2 py-1.5" />
+        <button onClick={() => void startWorkflow()} disabled={!roomId || !requirement.trim() || Boolean(workflowRunId)} className="bg-emerald-600 text-white rounded px-3 py-1.5 disabled:opacity-40">启动工作流</button>
+      </div>
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[42%_58%] gap-px bg-slate-300">
+        <section className="bg-white flex flex-col min-h-0">
+          <div className="p-3 border-b">
+            <div className="font-medium">群聊成员</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {agents.map((agent) => <label key={agent.id} className="text-xs border rounded-full px-2 py-1">
+                <input type="checkbox" checked={selectedAgents.includes(agent.id)} onChange={() => setSelectedAgents((current) => current.includes(agent.id) ? current.filter((id) => id !== agent.id) : [...current, agent.id])} className="mr-1" />
+                {agent.name}
+              </label>)}
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto p-3 space-y-2 text-sm">
+            {messages.map((message, index) => <pre key={index} className="whitespace-pre-wrap rounded bg-slate-50 border p-2">{JSON.stringify(message, null, 2)}</pre>)}
+          </div>
+          <div className="border-t p-3 flex gap-2">
+            <select value={target} onChange={(event) => setTarget(event.target.value)} className="border rounded px-2">
+              <option value="all">@all</option>{agents.filter((agent) => selectedAgents.includes(agent.id)).map((agent) => <option key={agent.id} value={agent.id}>@{agent.name}</option>)}
+            </select>
+            <input value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') sendMessage() }} placeholder="输入消息，仅被 @ 的 Agent 会进入发言队列" className="flex-1 border rounded px-3 py-2" />
+            <button onClick={sendMessage} className="bg-blue-600 text-white rounded px-4">发送</button>
+          </div>
+        </section>
+        <section className="bg-slate-50 p-4 overflow-auto">
+          <div className="flex items-center gap-4 mb-4">
+            <h2 className="font-semibold">工作流流水线</h2>
+            <div className="flex-1 h-2 rounded bg-slate-200"><div className="h-2 rounded bg-emerald-500" style={{ width: `${workflowProgress}%` }} /></div>
+            <span className="text-sm tabular-nums">{workflowProgress}% · {workflowStatus}</span>
+          </div>
+          <div className="space-y-3">
+            {workflowNodes.map((node, index) => {
+              const run = runByKey.get(node.key)
+              const status = run?.status || 'pending'
+              return <div key={node.key} className="relative rounded-xl border bg-white p-4 shadow-sm">
+                <div className="flex items-center gap-3">
+                  <span className="w-7 h-7 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs">{index + 1}</span>
+                  <div><div className="font-medium">{node.name}</div><div className="text-xs text-slate-500">{node.kind}{node.parallelGroup ? ` · 并行组 ${node.parallelGroup}` : ''}</div></div>
+                  <span className={`ml-auto rounded-full px-2 py-1 text-xs ${statusColor[status] || statusColor.pending}`}>{status} {run ? `${run.progress}%` : ''}</span>
+                </div>
+                {node.kind === 'approval' && status === 'blocked' && <div className="mt-3 flex gap-2 justify-end">
+                  <button onClick={() => void decide(node.key, 'rejected')} className="text-sm border border-red-300 text-red-700 rounded px-3 py-1">打回</button>
+                  <button onClick={() => void decide(node.key, 'approved')} className="text-sm bg-emerald-600 text-white rounded px-3 py-1">批准</button>
+                </div>}
+              </div>
+            })}
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}

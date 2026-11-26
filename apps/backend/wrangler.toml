@@ -1,10 +1,63 @@
 name = "agents-market-backend"
 main = "src/index.ts"
-compatibility_date = "2025-07-18"
+compatibility_date = "2026-11-26"
 workers_dev = true
- 
+
 compatibility_flags = ["nodejs_compat"]
+upload_source_maps = true
 
 routes = [
   { pattern = "market-api.rowlandw3ai.shop/*", zone_name = "rowlandw3ai.shop" }
 ]
+
+[vars]
+AUTH_MODE = "oidc"
+
+[observability]
+enabled = true
+
+[[workflows]]
+name = "agents-market-project-orchestration"
+binding = "PROJECT_WORKFLOW"
+class_name = "ProjectWorkflow"
+
+[[durable_objects.bindings]]
+name = "ProjectRoomAgent"
+class_name = "ProjectRoomAgent"
+
+[[migrations]]
+tag = "v1-project-room-agent"
+new_sqlite_classes = ["ProjectRoomAgent"]
+
+[[r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "agents-market-artifacts"
+
+[[vectorize]]
+binding = "AGENT_INDEX"
+index_name = "agents-market-agents"
+
+[[env.local.d1_databases]]
+binding = "DB"
+database_name = "agents-market"
+database_id = "local"
+
+[env.local.vars]
+AUTH_MODE = "disabled"
+
+[[env.local.workflows]]
+name = "agents-market-project-orchestration-local"
+binding = "PROJECT_WORKFLOW"
+class_name = "ProjectWorkflow"
+
+[[env.local.durable_objects.bindings]]
+name = "ProjectRoomAgent"
+class_name = "ProjectRoomAgent"
+
+[[env.local.r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "agents-market-artifacts-local"
+
+[[env.local.vectorize]]
+binding = "AGENT_INDEX"
+index_name = "agents-market-agents-local"

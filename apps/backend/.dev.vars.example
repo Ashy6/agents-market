@@ -58,3 +58,17 @@ DATABASE_URL=file:./mastra.db
 
 # 允许跨域访问的前端地址（Vite dev server 默认 5173）
 CORS_ORIGIN=http://localhost:5173
+
+# 生产环境使用 OIDC；本地 env.local 已明确使用 AUTH_MODE=disabled。
+# OIDC_ISSUER=https://your-tenant.example.com/
+# OIDC_AUDIENCE=https://market-api.example.com
+# OIDC_JWKS_URL=https://your-tenant.example.com/.well-known/jwks.json
+# OIDC_ORG_CLAIM=organization_id
+# OIDC_ROLES_CLAIM=roles
+
+# Cloudflare Access 管理端认证
+# CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+# CF_ACCESS_AUD=your-access-application-audience
+
+# Agent/Workflow 内部令牌，至少 32 字符；线上通过 wrangler secret put 设置。
+INTERNAL_TOKEN_SECRET=replace-with-at-least-32-random-characters

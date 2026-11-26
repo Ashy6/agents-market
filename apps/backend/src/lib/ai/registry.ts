@@ -7,11 +7,11 @@ import { getProviders, type ProvidersEnv } from "./providers";
 
 export type RegistryModelId = ModelId;
 
-export type RegistryEnv = ProvidersEnv & Record<string, string | undefined>;
+export type RegistryEnv = ProvidersEnv & Record<string, unknown>;
 
 function readEnv(env: RegistryEnv, key: string): string | undefined {
   const fromEnv = env[key];
-  if (fromEnv) return fromEnv;
+  if (typeof fromEnv === "string" && fromEnv) return fromEnv;
   const processEnv = typeof process !== "undefined" ? process.env : undefined;
   return processEnv?.[key];
 }

@@ -66,7 +66,7 @@ npm run dev:web
 用于探活。
 
 ```bash
-curl http://localhost:3000/health
+curl http://localhost:3300/health
 ```
 
 ### POST /chat

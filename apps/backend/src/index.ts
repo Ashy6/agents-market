@@ -1,14 +1,64 @@
+import { handleGateway } from "./gateway";
+import { downloadArtifact, uploadArtifact } from "./artifacts/api";
+export { ProjectWorkflow } from "./workflows/project-workflow";
+export { ProjectRoomAgent } from "./rooms/project-room-agent";
+import {
+  AuthenticationError,
+  authenticateCloudflareAdmin,
+  authenticateInternalToken,
+  authenticateUser,
+  issueInternalToken,
+  optionalUser,
+  provisionUserIdentity,
+  type UserAuthContext,
+} from "./auth";
+import { routeAgentRequest } from "agents";
+import { getRoomAccess } from "./rooms/access";
+import {
+  createProject,
+  createProjectRoom,
+  createWorkflowRun,
+  getWorkflowRun,
+  listProjectRooms,
+  listProjects,
+  sendWorkflowEvent,
+} from "./rooms/api";
 import {
   getCorsHeaders,
+  isCorsOriginAllowed,
   handleAgentRecommend,
   handleAgents,
   handleChat,
   handleCreateAgent,
   handleHealthcheck,
   handleModels,
+  handleSoftwareDevelopmentWorkflowTemplate,
   jsonResponse,
   type Env,
 } from "./api";
+
+function authenticationErrorResponse(error: unknown, headers: HeadersInit): Response {
+  const status = error instanceof AuthenticationError ? error.status : 500;
+  const message = error instanceof AuthenticationError ? error.message : "Authentication failed";
+  const responseHeaders = new Headers(headers);
+  responseHeaders.set("Cache-Control", "no-store");
+  if (status === 401) responseHeaders.set("WWW-Authenticate", "Bearer");
+  return jsonResponse({ error: message }, { status, headers: responseHeaders });
+}
+
+async function requireUser(
+  request: Request,
+  env: Env,
+  corsHeaders: HeadersInit,
+): Promise<UserAuthContext | Response> {
+  try {
+    const auth = await authenticateUser(request, env);
+    await provisionUserIdentity(env.DB, auth);
+    return auth;
+  } catch (error) {
+    return authenticationErrorResponse(error, corsHeaders);
+  }
+}
 
 // Worker 入口（Cloudflare Workers）
 // - GET  /health       健康检查
@@ -27,9 +77,183 @@ export default {
       ? "/"
       : url.pathname;
 
+    if (!isCorsOriginAllowed(request, env)) {
+      return jsonResponse(
+        { error: "Origin not allowed" },
+        { status: 403, headers: corsHeaders }
+      );
+    }
+
     // 处理 CORS 预检请求（浏览器在跨域 POST/带自定义头时会先发 OPTIONS）
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    if (pathname.startsWith("/v1/")) {
+      return handleGateway(request, env, pathname);
+    }
+
+    if (pathname === "/auth/me" && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return jsonResponse({ user: auth }, { status: 200, headers: corsHeaders });
+    }
+
+    if (pathname === "/auth/admin/me" && request.method === "GET") {
+      try {
+        const admin = await authenticateCloudflareAdmin(request, env);
+        return jsonResponse({ admin }, { status: 200, headers: corsHeaders });
+      } catch (error) {
+        return authenticationErrorResponse(error, corsHeaders);
+      }
+    }
+
+    const socketTokenMatch = /^\/rooms\/([^/]+)\/socket-token$/.exec(pathname);
+    if (socketTokenMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      const roomId = decodeURIComponent(socketTokenMatch[1]);
+      const access = await getRoomAccess(env.DB, roomId, auth.userId);
+      if (!access || access.organizationId !== auth.organizationId) {
+        return jsonResponse({ error: "Room not found" }, { status: 404, headers: corsHeaders });
+      }
+      try {
+        const token = await issueInternalToken(env, {
+          subject: auth.userId,
+          audience: `room:${roomId}`,
+          expiresInSeconds: 60,
+        });
+        return jsonResponse({ token, expiresInSeconds: 60 }, { status: 201, headers: corsHeaders });
+      } catch (error) {
+        return authenticationErrorResponse(error, corsHeaders);
+      }
+    }
+
+    if (pathname.startsWith("/agent-rooms/")) {
+      if (!env.ProjectRoomAgent || !env.DB) {
+        return jsonResponse({ error: "ProjectRoomAgent and D1 bindings are required" }, { status: 503, headers: corsHeaders });
+      }
+      const routed = await routeAgentRequest(request, env, {
+        prefix: "agent-rooms",
+        cors: corsHeaders,
+        onBeforeConnect: async (incoming, route) => {
+          try {
+            const url = new URL(incoming.url);
+            const token = url.searchParams.get("socket_token");
+            if (!token) return jsonResponse({ error: "Socket token required" }, { status: 401 });
+            const internal = await authenticateInternalToken(token, env, `room:${route.name}`);
+            const access = await getRoomAccess(env.DB, route.name, internal.subject);
+            if (!access) return jsonResponse({ error: "Room access denied" }, { status: 403 });
+            url.searchParams.delete("socket_token");
+            const headers = new Headers(incoming.headers);
+            headers.set("x-agents-market-user-id", internal.subject);
+            headers.set("x-agents-market-organization-id", access.organizationId);
+            headers.set("x-agents-market-role", access.role);
+            return new Request(new Request(url.toString(), incoming), { headers });
+          } catch (error) {
+            return authenticationErrorResponse(error, corsHeaders);
+          }
+        },
+        onBeforeRequest: async (incoming, route) => {
+          try {
+            const auth = await authenticateUser(incoming, env);
+            await provisionUserIdentity(env.DB, auth);
+            const access = await getRoomAccess(env.DB, route.name, auth.userId);
+            if (!access) return jsonResponse({ error: "Room access denied" }, { status: 403 });
+            const headers = new Headers(incoming.headers);
+            headers.set("x-agents-market-user-id", auth.userId);
+            headers.set("x-agents-market-organization-id", auth.organizationId);
+            headers.set("x-agents-market-role", access.role);
+            return new Request(incoming, { headers });
+          } catch (error) {
+            return authenticationErrorResponse(error, corsHeaders);
+          }
+        },
+      });
+      if (routed) return routed;
+    }
+
+    if (pathname === "/projects" && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      if (auth.organizationRole === "viewer") {
+        return jsonResponse({ error: "Viewer role cannot create projects" }, { status: 403, headers: corsHeaders });
+      }
+      return createProject(request, env, auth);
+    }
+
+    if (pathname === "/projects" && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return listProjects(env, auth);
+    }
+
+    const roomCreateMatch = /^\/projects\/([^/]+)\/rooms$/.exec(pathname);
+    if (roomCreateMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      if (auth.organizationRole === "viewer") {
+        return jsonResponse({ error: "Viewer role cannot create rooms" }, { status: 403, headers: corsHeaders });
+      }
+      return createProjectRoom(request, env, auth, decodeURIComponent(roomCreateMatch[1]));
+    }
+
+    const roomListMatch = /^\/projects\/([^/]+)\/rooms$/.exec(pathname);
+    if (roomListMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return listProjectRooms(env, auth, decodeURIComponent(roomListMatch[1]));
+    }
+
+    const workflowCreateMatch = /^\/rooms\/([^/]+)\/workflow-runs$/.exec(pathname);
+    if (workflowCreateMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return createWorkflowRun(request, env, auth, decodeURIComponent(workflowCreateMatch[1]));
+    }
+
+    const workflowEventMatch = /^\/workflow-runs\/([^/]+)\/events$/.exec(pathname);
+    if (workflowEventMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return sendWorkflowEvent(request, env, { kind: "user", auth }, decodeURIComponent(workflowEventMatch[1]));
+    }
+
+    const workflowGetMatch = /^\/workflow-runs\/([^/]+)$/.exec(pathname);
+    if (workflowGetMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return getWorkflowRun(env, auth, decodeURIComponent(workflowGetMatch[1]));
+    }
+
+    const internalWorkflowEventMatch = /^\/internal\/workflow-runs\/([^/]+)\/events$/.exec(pathname);
+    if (internalWorkflowEventMatch && request.method === "POST") {
+      const runId = decodeURIComponent(internalWorkflowEventMatch[1]);
+      const token = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+      if (!token) return jsonResponse({ error: "Internal bearer token required" }, { status: 401, headers: corsHeaders });
+      try {
+        const internal = await authenticateInternalToken(token, env, `workflow:${runId}`);
+        return sendWorkflowEvent(request, env, { kind: "internal", subject: internal.subject }, runId);
+      } catch (error) {
+        return authenticationErrorResponse(error, corsHeaders);
+      }
+    }
+
+    const artifactUploadMatch = /^\/workflow-runs\/([^/]+)\/artifacts$/.exec(pathname);
+    if (artifactUploadMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      if (auth.organizationRole === "viewer") {
+        return jsonResponse({ error: "Viewer role cannot upload artifacts" }, { status: 403, headers: corsHeaders });
+      }
+      return uploadArtifact(request, env, auth, decodeURIComponent(artifactUploadMatch[1]));
+    }
+
+    const artifactDownloadMatch = /^\/artifacts\/([^/]+)$/.exec(pathname);
+    if (artifactDownloadMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return downloadArtifact(env, auth, decodeURIComponent(artifactDownloadMatch[1]));
     }
 
     // GET /health：简单健康检查（不依赖外部服务），用于快速探活
@@ -53,8 +277,10 @@ export default {
 
     // POST /agents/recommend：根据用户需求描述推荐 top-K agents（RAG 语义检索）
     if (pathname === "/agents/recommend" && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
       try {
-        return await handleAgentRecommend(request, env);
+        return await handleAgentRecommend(request, env, auth);
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Agent 推荐失败";
@@ -68,8 +294,13 @@ export default {
     // GET /agents：返回后端内置的 agents 列表（用于前端选择/展示）
     if (pathname === "/agents" && request.method === "GET") {
       try {
-        return await handleAgents(request, env);
+        const auth = await optionalUser(request, env);
+        if (auth) await provisionUserIdentity(env.DB, auth);
+        return await handleAgents(request, env, auth);
       } catch (error) {
+        if (error instanceof AuthenticationError) {
+          return authenticationErrorResponse(error, corsHeaders);
+        }
         const message =
           error instanceof Error ? error.message : "Error listing agents，列出 agents 时出错";
         return jsonResponse(
@@ -81,8 +312,16 @@ export default {
 
     // POST /agents：创建/保存自定义 agent（供后续对话使用或持久化）
     if (pathname === "/agents" && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      if (auth.organizationRole === "viewer") {
+        return jsonResponse(
+          { error: "Viewer role cannot create agents" },
+          { status: 403, headers: corsHeaders },
+        );
+      }
       try {
-        return await handleCreateAgent(request, env);
+        return await handleCreateAgent(request, env, auth);
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Error creating agent，创建 agent 时出错";
@@ -107,10 +346,16 @@ export default {
       }
     }
 
+    if (pathname === "/workflow-templates/software-development" && request.method === "GET") {
+      return handleSoftwareDevelopmentWorkflowTemplate(request, env);
+    }
+
     // POST /chat：聊天接口（SSE 流式返回），由 handleChat 负责与模型交互并组装流
     if (pathname === "/chat" && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
       try {
-        return await handleChat(request, env);
+        return await handleChat(request, env, auth);
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Error calling model API，调用模型 API 时出错";

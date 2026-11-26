@@ -336,7 +336,7 @@ Value: JSON { theme?: string, ... }
 | 属性         | 值                                       |
 | ------------ | ---------------------------------------- |
 | 本地地址     | `http://localhost:3300/api`              |
-| 生产地址     | `https://market-api.singulay.online/api` |
+| 生产地址     | `https://market-api.rowlandw3ai.shop/api` |
 | Content-Type | `application/json`                       |
 | 跨域         | 由 `CORS_ORIGIN` 环境变量控制            |
 
@@ -426,7 +426,7 @@ server: {
                                 ▼
                      ┌─────────────────────┐
                      │  Cloudflare Workers  │
-                     │  market-api.singulay │
+                     │ market-api.rowlandw3ai │
                      │  .online             │
                      │                     │
                      │  wrangler.toml:      │
