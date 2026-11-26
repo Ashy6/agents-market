@@ -30,6 +30,32 @@ type Artifact = {
   downloadPath: string
   createdAt: string
 }
+type ExecutionAudit = {
+  summary: {
+    total: number
+    byStatus: { running: number; succeeded: number; failed: number }
+    agentCount: number
+    modelCount: number
+    averageDurationMs: number | null
+  }
+  items: Array<{
+    id: string
+    source: 'workflow' | 'chat'
+    status: 'running' | 'succeeded' | 'failed'
+    agentId: string | null
+    agentName: string
+    nodeKey: string | null
+    provider: string
+    modelId: string
+    inputCharacters: number
+    outputCharacters: number
+    errorCode: string | null
+    errorMessage: string | null
+    startedAt: string
+    completedAt: string | null
+    durationMs: number | null
+  }>
+}
 type ChatMessage = {
   id: string
   senderType: 'user' | 'agent' | 'system'
@@ -69,6 +95,7 @@ export default function Workspace() {
   const [workflowNodes, setWorkflowNodes] = useState<WorkflowNode[]>([])
   const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
+  const [executionAudit, setExecutionAudit] = useState<ExecutionAudit | null>(null)
   const [workflowRunId, setWorkflowRunId] = useState('')
   const [requirement, setRequirement] = useState('')
   const [workflowStatus, setWorkflowStatus] = useState('not_started')
@@ -213,9 +240,10 @@ export default function Workspace() {
   useEffect(() => {
     if (!workflowRunId) return
     const refresh = async () => {
-      const [workflowResponse, artifactResponse] = await Promise.all([
+      const [workflowResponse, artifactResponse, auditResponse] = await Promise.all([
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}`),
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}/artifacts`),
+        authFetch(`${apiBase}/workflow-runs/${workflowRunId}/execution-audit`),
       ])
       if (!workflowResponse.ok) return
       const data = await workflowResponse.json() as {
@@ -229,6 +257,7 @@ export default function Workspace() {
         const artifactData = await artifactResponse.json() as { items: Artifact[] }
         setArtifacts(artifactData.items)
       }
+      if (auditResponse.ok) setExecutionAudit(await auditResponse.json() as ExecutionAudit)
     }
     void refresh()
     const timer = window.setInterval(() => void refresh(), 15000)
@@ -474,6 +503,34 @@ export default function Workspace() {
                 <div className="mt-1 text-[10px] text-slate-500">{artifact.source === 'node-output' ? 'Agent 节点产出' : 'R2 制品'}{typeof artifact.size === 'number' ? ` · ${(artifact.size / 1024).toFixed(1)} KiB` : ''} · 点击下载</div>
               </button>)}
             </div>}
+          </div>}
+          {workflowRunId && executionAudit && <div className="mb-4 rounded-xl border bg-white p-3 shadow-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 className="font-medium">Agent 执行审计</h3>
+              <span className="text-xs text-slate-500">仅统计当前工作流及启动后的群聊执行</span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="rounded-lg bg-slate-50 p-2"><div className="text-[10px] text-slate-500">总执行</div><div className="text-lg font-semibold tabular-nums">{executionAudit.summary.total}</div></div>
+              <div className="rounded-lg bg-emerald-50 p-2"><div className="text-[10px] text-emerald-700">成功</div><div className="text-lg font-semibold tabular-nums text-emerald-800">{executionAudit.summary.byStatus.succeeded}</div></div>
+              <div className="rounded-lg bg-red-50 p-2"><div className="text-[10px] text-red-700">失败</div><div className="text-lg font-semibold tabular-nums text-red-800">{executionAudit.summary.byStatus.failed}</div></div>
+              <div className="rounded-lg bg-blue-50 p-2"><div className="text-[10px] text-blue-700">执行中</div><div className="text-lg font-semibold tabular-nums text-blue-800">{executionAudit.summary.byStatus.running}</div></div>
+              <div className="rounded-lg bg-violet-50 p-2"><div className="text-[10px] text-violet-700">Agent / 模型</div><div className="text-lg font-semibold tabular-nums text-violet-800">{executionAudit.summary.agentCount} / {executionAudit.summary.modelCount}</div></div>
+            </div>
+            <div className="mt-3 max-h-56 overflow-auto rounded-lg border">
+              {executionAudit.items.length === 0 ? <div className="p-3 text-xs text-slate-400">尚无自动执行记录。自动执行保持关闭时，这里不会产生模型调用。</div> : <table className="w-full min-w-[720px] text-left text-xs">
+                <thead className="sticky top-0 bg-slate-50 text-slate-500"><tr><th className="p-2">时间</th><th className="p-2">来源</th><th className="p-2">Agent / 节点</th><th className="p-2">模型</th><th className="p-2">状态</th><th className="p-2">耗时</th><th className="p-2">输入 / 输出字符</th></tr></thead>
+                <tbody>{executionAudit.items.map((attempt) => <tr key={attempt.id} className="border-t align-top">
+                  <td className="p-2 whitespace-nowrap">{new Date(attempt.startedAt).toLocaleString()}</td>
+                  <td className="p-2">{attempt.source === 'workflow' ? '工作流' : '群聊'}</td>
+                  <td className="p-2"><div className="font-medium">{attempt.agentName}</div>{attempt.nodeKey && <div className="text-[10px] text-slate-500">{attempt.nodeKey}</div>}</td>
+                  <td className="p-2"><div>{attempt.modelId}</div><div className="text-[10px] text-slate-500">{attempt.provider}</div></td>
+                  <td className="p-2"><span className={`rounded-full px-2 py-0.5 ${attempt.status === 'succeeded' ? 'bg-emerald-100 text-emerald-800' : attempt.status === 'failed' ? 'bg-red-100 text-red-800' : 'bg-blue-100 text-blue-800'}`}>{attempt.status}</span>{attempt.errorCode && <div title={attempt.errorMessage || ''} className="mt-1 max-w-44 truncate text-[10px] text-red-600">{attempt.errorCode}: {attempt.errorMessage}</div>}</td>
+                  <td className="p-2 tabular-nums">{attempt.durationMs === null ? '—' : `${(attempt.durationMs / 1000).toFixed(1)}s`}</td>
+                  <td className="p-2 tabular-nums">{attempt.inputCharacters.toLocaleString()} / {attempt.outputCharacters.toLocaleString()}</td>
+                </tr>)}</tbody>
+              </table>}
+            </div>
+            <div className="mt-2 text-[10px] text-slate-400">字符数用于审计上下文规模，不等同于精确 Token；Token 与费用仍以网关计量为准。{executionAudit.summary.averageDurationMs !== null ? ` 平均耗时 ${(executionAudit.summary.averageDurationMs / 1000).toFixed(1)} 秒。` : ''}</div>
           </div>}
           <div className="space-y-3">
             {workflowNodes.map((node, index) => {

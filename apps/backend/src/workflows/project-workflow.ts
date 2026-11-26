@@ -52,11 +52,21 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
         `SELECT room_id AS roomId FROM workflow_runs WHERE id = ?1`,
       ).bind(runId).first<{ roomId: string | null }>();
       if (run?.roomId) {
-        await this.env.ProjectRoomAgent.getByName(run.roomId).updateWorkflowProgress(
-          runId,
-          workflowProgress,
-          { nodeKey, status, progress },
-        );
+        try {
+          await this.env.ProjectRoomAgent.getByName(run.roomId).updateWorkflowProgress(
+            runId,
+            workflowProgress,
+            { nodeKey, status, progress },
+          );
+        } catch (error) {
+          // Realtime delivery is an optimization. A transient Durable Object failure
+          // must not roll back or retry a workflow step whose D1 state is committed.
+          console.warn("workflow_progress_broadcast_failed", {
+            runId,
+            roomId: run.roomId,
+            message: error instanceof Error ? error.message : "unknown_error",
+          });
+        }
       }
     }
   }

@@ -31,6 +31,7 @@ import {
   getAutomaticExecutorPolicy,
   runAutomaticExecutions,
 } from "./orchestration/automatic-executor";
+import { getExecutionAudit } from "./orchestration/execution-audit";
 import {
   createProject,
   createProjectRoom,
@@ -299,6 +300,13 @@ export default {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return getWorkflowRun(env, auth, decodeURIComponent(workflowGetMatch[1]));
+    }
+
+    const workflowAuditMatch = /^\/workflow-runs\/([^/]+)\/execution-audit$/.exec(pathname);
+    if (workflowAuditMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return getExecutionAudit(env, auth, decodeURIComponent(workflowAuditMatch[1]));
     }
 
     const retryReviewMatch = /^\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/retry-review$/.exec(pathname);
