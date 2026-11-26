@@ -6,10 +6,6 @@ workers_dev = true
 compatibility_flags = ["nodejs_compat"]
 upload_source_maps = true
 
-routes = [
-  { pattern = "market-api.rowlandw3ai.shop/*", zone_name = "rowlandw3ai.shop" }
-]
-
 [vars]
 AUTH_MODE = "oidc"
 
