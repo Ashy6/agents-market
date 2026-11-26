@@ -18,6 +18,18 @@ type NodeRun = {
   agentRole?: string | null
   errorJson?: string | null
 }
+type Artifact = {
+  id: string
+  artifactType: string
+  version: number
+  nodeRunId?: string | null
+  nodeKey?: string | null
+  source: 'r2' | 'node-output'
+  size?: number | null
+  contentType?: string | null
+  downloadPath: string
+  createdAt: string
+}
 type ChatMessage = {
   id: string
   senderType: 'user' | 'agent' | 'system'
@@ -56,6 +68,7 @@ export default function Workspace() {
   const [selectedAgents, setSelectedAgents] = useState<string[]>([])
   const [workflowNodes, setWorkflowNodes] = useState<WorkflowNode[]>([])
   const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
+  const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [workflowRunId, setWorkflowRunId] = useState('')
   const [requirement, setRequirement] = useState('')
   const [workflowStatus, setWorkflowStatus] = useState('not_started')
@@ -191,15 +204,22 @@ export default function Workspace() {
   useEffect(() => {
     if (!workflowRunId) return
     const refresh = async () => {
-      const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}`)
-      if (!response.ok) return
-      const data = await response.json() as {
+      const [workflowResponse, artifactResponse] = await Promise.all([
+        authFetch(`${apiBase}/workflow-runs/${workflowRunId}`),
+        authFetch(`${apiBase}/workflow-runs/${workflowRunId}/artifacts`),
+      ])
+      if (!workflowResponse.ok) return
+      const data = await workflowResponse.json() as {
         run: { status: string; progress: number }
         nodes: NodeRun[]
       }
       setWorkflowStatus(data.run.status)
       setWorkflowProgress(data.run.progress)
       setNodeRuns(data.nodes)
+      if (artifactResponse.ok) {
+        const artifactData = await artifactResponse.json() as { items: Artifact[] }
+        setArtifacts(artifactData.items)
+      }
     }
     void refresh()
     const timer = window.setInterval(() => void refresh(), 3000)
@@ -333,6 +353,31 @@ export default function Workspace() {
     if (!response.ok) setError('重新执行自动审查失败')
   }
 
+  const downloadArtifact = async (artifact: Artifact) => {
+    const response = await authFetch(`${apiBase}${artifact.downloadPath}`)
+    if (!response.ok) return setError('下载制品失败')
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = artifact.nodeKey ? `${artifact.nodeKey}-v${artifact.version}.json` : `artifact-${artifact.id}`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const uploadArtifact = async (file: File) => {
+    if (!workflowRunId) return
+    if (file.size > 10 * 1024 * 1024) return setError('制品不能超过 10 MiB')
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/artifacts`, {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Artifact-Type': 'owner-upload' },
+      body: file,
+    })
+    if (!response.ok) return setError('上传制品失败')
+    const refreshed = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/artifacts`)
+    if (refreshed.ok) setArtifacts(((await refreshed.json()) as { items: Artifact[] }).items)
+  }
+
   return (
     <div className="h-screen bg-slate-100 text-slate-900 flex flex-col">
       <header className="h-16 bg-slate-950 text-white px-5 flex items-center gap-4">
@@ -401,6 +446,26 @@ export default function Workspace() {
             <div className="flex-1 h-2 rounded bg-slate-200"><div className="h-2 rounded bg-emerald-500" style={{ width: `${workflowProgress}%` }} /></div>
             <span className="text-sm tabular-nums">{workflowProgress}% · {workflowStatus}</span>
           </div>
+          {workflowRunId && <div className="mb-4 rounded-xl border bg-white p-3 shadow-sm">
+            <div className="flex items-center gap-3">
+              <h3 className="font-medium">制品与 Agent 产出</h3>
+              <span className="text-xs text-slate-500">{artifacts.length} 项</span>
+              <label className="ml-auto cursor-pointer rounded border border-slate-300 px-3 py-1 text-xs text-slate-700 hover:bg-slate-50">
+                上传甲方制品
+                <input type="file" className="hidden" onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  if (file) void uploadArtifact(file)
+                  event.target.value = ''
+                }} />
+              </label>
+            </div>
+            {artifacts.length === 0 ? <div className="mt-2 text-xs text-slate-400">节点完成后，产出会自动出现在这里。</div> : <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              {artifacts.map((artifact) => <button key={artifact.id} onClick={() => void downloadArtifact(artifact)} className="rounded-lg border p-2 text-left hover:border-blue-300 hover:bg-blue-50">
+                <div className="truncate text-xs font-medium">{artifact.nodeKey || artifact.artifactType} · v{artifact.version}</div>
+                <div className="mt-1 text-[10px] text-slate-500">{artifact.source === 'node-output' ? 'Agent 节点产出' : 'R2 制品'}{typeof artifact.size === 'number' ? ` · ${(artifact.size / 1024).toFixed(1)} KiB` : ''} · 点击下载</div>
+              </button>)}
+            </div>}
+          </div>}
           <div className="space-y-3">
             {workflowNodes.map((node, index) => {
               const run = runByKey.get(node.key)

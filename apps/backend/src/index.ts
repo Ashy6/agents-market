@@ -1,5 +1,10 @@
 import { handleGateway } from "./gateway";
-import { downloadArtifact, uploadArtifact } from "./artifacts/api";
+import {
+  downloadArtifact,
+  downloadNodeOutput,
+  listWorkflowArtifacts,
+  uploadArtifact,
+} from "./artifacts/api";
 export { ProjectWorkflow } from "./workflows/project-workflow";
 export { ProjectRoomAgent } from "./rooms/project-room-agent";
 import {
@@ -359,6 +364,24 @@ export default {
         return jsonResponse({ error: "Viewer role cannot upload artifacts" }, { status: 403, headers: corsHeaders });
       }
       return uploadArtifact(request, env, auth, decodeURIComponent(artifactUploadMatch[1]));
+    }
+
+    if (artifactUploadMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return listWorkflowArtifacts(env, auth, decodeURIComponent(artifactUploadMatch[1]));
+    }
+
+    const nodeOutputDownloadMatch = /^\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/output$/.exec(pathname);
+    if (nodeOutputDownloadMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return downloadNodeOutput(
+        env,
+        auth,
+        decodeURIComponent(nodeOutputDownloadMatch[1]),
+        decodeURIComponent(nodeOutputDownloadMatch[2]),
+      );
     }
 
     const artifactDownloadMatch = /^\/artifacts\/([^/]+)$/.exec(pathname);

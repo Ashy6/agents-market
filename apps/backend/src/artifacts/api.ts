@@ -89,7 +89,98 @@ export async function downloadArtifact(
   return new Response(object.body, {
     headers: {
       "Content-Type": metadata.contentType || "application/octet-stream",
+      "Content-Disposition": `attachment; filename="artifact-${artifactId}"`,
       "ETag": artifact.contentHash,
+      "Cache-Control": "private, no-store",
+    },
+  });
+}
+
+export async function listWorkflowArtifacts(
+  env: Env,
+  auth: UserAuthContext,
+  workflowRunId: string,
+): Promise<Response> {
+  if (!env.DB) return json({ error: "D1 binding DB is required" }, 503);
+  const run = await env.DB.prepare(
+    `SELECT wr.id FROM workflow_runs wr
+       JOIN project_rooms room ON room.id = wr.room_id
+       JOIN projects project ON project.id = room.project_id
+      WHERE wr.id = ?1 AND project.organization_id = ?2`,
+  ).bind(workflowRunId, auth.organizationId).first<{ id: string }>();
+  if (!run) return json({ error: "Workflow run not found" }, 404);
+  const [stored, outputs] = await Promise.all([
+    env.DB.prepare(
+      `SELECT a.id, a.artifact_type AS artifactType, a.version, a.node_run_id AS nodeRunId,
+              nr.node_key AS nodeKey, a.metadata_json AS metadataJson,
+              a.created_by_type AS createdByType, a.created_by_id AS createdById,
+              a.created_at AS createdAt
+         FROM artifacts a LEFT JOIN node_runs nr ON nr.id = a.node_run_id
+        WHERE a.workflow_run_id = ?1 ORDER BY a.created_at ASC`,
+    ).bind(workflowRunId).all<{
+      id: string; artifactType: string; version: number; nodeRunId: string | null;
+      nodeKey: string | null; metadataJson: string; createdByType: string; createdById: string; createdAt: string;
+    }>(),
+    env.DB.prepare(
+      `SELECT id, node_key AS nodeKey, attempt, output_json AS outputJson,
+              completed_at AS completedAt, updated_at AS updatedAt
+         FROM node_runs WHERE workflow_run_id = ?1 AND output_json IS NOT NULL
+          AND attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
+            WHERE latest.workflow_run_id = node_runs.workflow_run_id AND latest.node_key = node_runs.node_key)
+        ORDER BY created_at ASC`,
+    ).bind(workflowRunId).all<{
+      id: string; nodeKey: string; attempt: number; outputJson: string; completedAt: string | null; updatedAt: string;
+    }>(),
+  ]);
+  const storedItems = stored.results.map(({ metadataJson, ...artifact }) => {
+    let metadata: Record<string, unknown> = {};
+    try { metadata = JSON.parse(metadataJson) as Record<string, unknown>; } catch { /* legacy metadata */ }
+    return {
+      ...artifact,
+      source: "r2" as const,
+      size: typeof metadata.size === "number" ? metadata.size : null,
+      contentType: typeof metadata.contentType === "string" ? metadata.contentType : null,
+      downloadPath: `/artifacts/${artifact.id}`,
+    };
+  });
+  const outputItems = outputs.results.map((output) => ({
+    id: `node-output:${output.id}`,
+    artifactType: "agent-node-output",
+    version: output.attempt,
+    nodeRunId: output.id,
+    nodeKey: output.nodeKey,
+    createdByType: "agent",
+    createdById: null,
+    createdAt: output.completedAt ?? output.updatedAt,
+    source: "node-output" as const,
+    size: new TextEncoder().encode(output.outputJson).byteLength,
+    contentType: "application/json",
+    downloadPath: `/workflow-runs/${workflowRunId}/node-runs/${output.id}/output`,
+  }));
+  return json({ items: [...storedItems, ...outputItems].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) });
+}
+
+export async function downloadNodeOutput(
+  env: Env,
+  auth: UserAuthContext,
+  workflowRunId: string,
+  nodeRunId: string,
+): Promise<Response> {
+  if (!env.DB) return json({ error: "D1 binding DB is required" }, 503);
+  const output = await env.DB.prepare(
+    `SELECT nr.node_key AS nodeKey, nr.output_json AS outputJson
+       FROM node_runs nr
+       JOIN workflow_runs wr ON wr.id = nr.workflow_run_id
+       JOIN project_rooms room ON room.id = wr.room_id
+       JOIN projects project ON project.id = room.project_id
+      WHERE nr.id = ?1 AND nr.workflow_run_id = ?2 AND nr.output_json IS NOT NULL
+        AND project.organization_id = ?3`,
+  ).bind(nodeRunId, workflowRunId, auth.organizationId).first<{ nodeKey: string; outputJson: string }>();
+  if (!output) return json({ error: "Node output not found" }, 404);
+  return new Response(output.outputJson, {
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${output.nodeKey}-output.json"`,
       "Cache-Control": "private, no-store",
     },
   });

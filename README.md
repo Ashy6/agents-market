@@ -72,6 +72,8 @@ npm run dev:web
 
 群聊自动回复也默认关闭。启用后，`@指定 Agent` 只进入该 Agent 的发言队列，`@all` 按群成员的 `workflowOrder` 逐个调用；上一位回复结束后才会释放下一位。新消息不会覆盖正在执行的消息，而是进入 Durable Object 的持久化待处理队列。所有回复会写入 `chat_messages`，刷新页面后可从 `GET /rooms/{roomId}/messages` 恢复。
 
+工作台的“制品与 Agent 产出”区域会聚合两类内容：节点 `output_json` 生成的可下载 JSON 产出，以及甲方上传到 R2 的文件制品。`GET /workflow-runs/{runId}/artifacts` 返回统一清单；节点产出由租户鉴权接口下载，R2 制品保持私有且最大 10 MiB。
+
 ### GET /health
 
 用于探活。
