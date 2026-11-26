@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { authFetch } from './auth'
+import WorkflowEditor, { type WorkflowNode } from './WorkflowEditor'
 
 type Agent = { id: string; name: string; modelId: string; category?: string }
 type Project = { id: string; name: string }
 type Room = { id: string; name: string; socketPath?: string }
-type WorkflowNode = { key: string; name: string; kind: string; parallelGroup?: string }
+type WorkflowGraph = { id: string; name: string; version: number; nodes: WorkflowNode[] }
 type NodeRun = {
   id: string
   nodeKey: string
@@ -106,6 +107,7 @@ export default function Workspace() {
   const [roomName, setRoomName] = useState('')
   const [selectedAgents, setSelectedAgents] = useState<string[]>([])
   const [workflowNodes, setWorkflowNodes] = useState<WorkflowNode[]>([])
+  const [workflowTemplate, setWorkflowTemplate] = useState<WorkflowGraph | null>(null)
   const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [executionAudit, setExecutionAudit] = useState<ExecutionAudit | null>(null)
@@ -156,7 +158,10 @@ export default function Workspace() {
         setSelectedAgents(data.items.slice(0, 3).map((agent) => agent.id))
       }),
       authFetch(`${apiBase}/workflow-templates/software-development`).then((response) => response.json())
-        .then((data: { workflow: { nodes: WorkflowNode[] } }) => setWorkflowNodes(data.workflow.nodes)),
+        .then((data: { workflow: WorkflowGraph }) => {
+          setWorkflowTemplate(data.workflow)
+          setWorkflowNodes(data.workflow.nodes)
+        }),
       loadProjects(),
     ]).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '加载工作台失败'))
   }, [])
@@ -391,6 +396,12 @@ export default function Workspace() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         requirement,
+        workflow: {
+          id: workflowTemplate?.id || 'custom-workflow-v1',
+          name: workflowTemplate?.name || '自定义多 Agent 工作流',
+          version: (workflowTemplate?.version || 1) + (workflowNodes === workflowTemplate?.nodes ? 0 : 1),
+          nodes: workflowNodes,
+        },
         tokenBudget: workflowBudgetTokens,
         costBudgetUsd: workflowBudgetUsd,
         hardBudgetLimit: workflowBudgetHard,
@@ -600,6 +611,12 @@ export default function Workspace() {
               </div>
             </div>
           </div>}
+          {workflowNodes.length > 0 && <WorkflowEditor
+            nodes={workflowNodes}
+            onChange={setWorkflowNodes}
+            onReset={() => workflowTemplate && setWorkflowNodes(workflowTemplate.nodes.map((node) => ({ ...node, dependencies: [...node.dependencies], rollbackTargets: [...node.rollbackTargets] })))}
+            disabled={Boolean(workflowRunId)}
+          />}
           {workflowRunId && <div className="am-card mb-4 p-4">
             <div className="flex items-center gap-3">
               <h3 className="font-medium">制品与 Agent 产出</h3>

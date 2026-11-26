@@ -1,0 +1,104 @@
+export type WorkflowNodeKind = 'task' | 'approval' | 'review' | 'merge'
+
+export type WorkflowNode = {
+  key: string
+  name: string
+  kind: WorkflowNodeKind
+  agentRole: string
+  dependencies: string[]
+  rollbackTargets: string[]
+  parallelGroup?: string
+  weight: number
+  maxReviewRounds?: number
+}
+
+type Props = {
+  nodes: WorkflowNode[]
+  onChange: (nodes: WorkflowNode[]) => void
+  onReset: () => void
+  disabled?: boolean
+}
+
+const kindLabels: Record<WorkflowNodeKind, string> = {
+  task: 'Agent 任务',
+  approval: '甲方审批',
+  review: '独立审查',
+  merge: '汇聚/联调',
+}
+
+export default function WorkflowEditor({ nodes, onChange, onReset, disabled = false }: Props) {
+  const update = (key: string, patch: Partial<WorkflowNode>) => {
+    onChange(nodes.map((node) => node.key === key ? { ...node, ...patch } : node))
+  }
+
+  const toggleReference = (key: string, field: 'dependencies' | 'rollbackTargets', target: string) => {
+    const node = nodes.find((item) => item.key === key)
+    if (!node) return
+    const current = node[field]
+    update(key, { [field]: current.includes(target) ? current.filter((item) => item !== target) : [...current, target] })
+  }
+
+  const addNode = () => {
+    const previous = nodes[nodes.length - 1]
+    const suffix = Date.now().toString(36).slice(-7)
+    onChange([...nodes, {
+      key: `task_${suffix}`,
+      name: '新 Agent 任务',
+      kind: 'task',
+      agentRole: 'general-agent',
+      dependencies: previous ? [previous.key] : [],
+      rollbackTargets: previous ? [previous.key] : [],
+      weight: 10,
+    }])
+  }
+
+  const removeNode = (key: string) => {
+    if (nodes.length <= 1) return
+    onChange(nodes.filter((node) => node.key !== key).map((node) => ({
+      ...node,
+      dependencies: node.dependencies.filter((item) => item !== key),
+      rollbackTargets: node.rollbackTargets.filter((item) => item !== key),
+    })))
+  }
+
+  return <div className="am-card mb-4 p-4">
+    <div className="flex flex-wrap items-center gap-2">
+      <div><div className="am-eyebrow">WORKFLOW DESIGNER</div><h3 className="mt-1 font-medium">可视化工作流编辑器</h3></div>
+      <span className="rounded-full bg-violet-50 px-2.5 py-1 text-xs text-violet-700">{nodes.length} 个节点 · 依赖相同的节点自动并行</span>
+      <div className="ml-auto flex gap-2">
+        <button type="button" onClick={onReset} disabled={disabled} className="am-button-secondary px-3 py-1.5 text-xs">恢复软件开发模板</button>
+        <button type="button" onClick={addNode} disabled={disabled || nodes.length >= 30} className="am-button-primary px-3 py-1.5 text-xs">＋ 添加节点</button>
+      </div>
+    </div>
+    {disabled && <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">工作流启动后版本已冻结。新运行可以继续编辑新版本。</div>}
+    <div className="am-scrollbar mt-3 grid max-h-[560px] gap-3 overflow-auto xl:grid-cols-2">
+      {nodes.map((node, index) => <div key={node.key} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+        <div className="flex items-center gap-2">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold text-white">{index + 1}</span>
+          <input aria-label={`${node.key} 节点名称`} value={node.name} disabled={disabled} onChange={(event) => update(node.key, { name: event.target.value })} className="am-input min-w-0 flex-1 py-1.5 text-sm font-medium" />
+          <button type="button" aria-label={`删除 ${node.name}`} onClick={() => removeNode(node.key)} disabled={disabled || nodes.length <= 1} className="rounded-lg px-2 py-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30">×</button>
+        </div>
+        <div className="mt-1 pl-9 text-[10px] text-slate-400">节点键：{node.key}</div>
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <label className="text-[10px] text-slate-500">类型<select value={node.kind} disabled={disabled} onChange={(event) => {
+            const kind = event.target.value as WorkflowNodeKind
+            const fallback = node.dependencies[0] || nodes[Math.max(0, index - 1)]?.key
+            update(node.key, {
+              kind,
+              agentRole: kind === 'approval' ? 'owner' : node.agentRole === 'owner' ? 'general-agent' : node.agentRole,
+              rollbackTargets: (kind === 'approval' || kind === 'review') && node.rollbackTargets.length === 0 && fallback ? [fallback] : node.rollbackTargets,
+            })
+          }} className="am-input mt-1 w-full py-1.5">{Object.entries(kindLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+          <label className="text-[10px] text-slate-500">Agent 角色<input value={node.agentRole} disabled={disabled || node.kind === 'approval'} onChange={(event) => update(node.key, { agentRole: event.target.value })} className="am-input mt-1 w-full py-1.5" /></label>
+          <label className="text-[10px] text-slate-500">权重<input type="number" min={1} max={1000} value={node.weight} disabled={disabled} onChange={(event) => update(node.key, { weight: Math.max(1, event.target.valueAsNumber || 1) })} className="am-input mt-1 w-full py-1.5" /></label>
+          <label className="text-[10px] text-slate-500">并行组<input value={node.parallelGroup || ''} disabled={disabled} placeholder="可选" onChange={(event) => update(node.key, { parallelGroup: event.target.value || undefined })} className="am-input mt-1 w-full py-1.5" /></label>
+        </div>
+        {node.kind === 'review' && <label className="mt-2 block text-[10px] text-slate-500">最大轮询次数<input type="number" min={1} max={10} value={node.maxReviewRounds || 5} disabled={disabled} onChange={(event) => update(node.key, { maxReviewRounds: Math.min(10, Math.max(1, event.target.valueAsNumber || 1)) })} className="am-input ml-2 w-20 py-1" /></label>}
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <fieldset disabled={disabled}><legend className="text-[10px] font-semibold text-slate-500">前置依赖（全部完成后执行）</legend><div className="mt-1 flex max-h-24 flex-wrap gap-1 overflow-auto">{nodes.filter((item) => item.key !== node.key).map((candidate) => <label key={candidate.key} className={`cursor-pointer rounded border px-1.5 py-1 text-[10px] ${node.dependencies.includes(candidate.key) ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-500'}`}><input type="checkbox" className="sr-only" checked={node.dependencies.includes(candidate.key)} onChange={() => toggleReference(node.key, 'dependencies', candidate.key)} />{candidate.name}</label>)}</div></fieldset>
+          <fieldset disabled={disabled}><legend className="text-[10px] font-semibold text-slate-500">可打回节点</legend><div className="mt-1 flex max-h-24 flex-wrap gap-1 overflow-auto">{nodes.filter((item) => item.key !== node.key).map((candidate) => <label key={candidate.key} className={`cursor-pointer rounded border px-1.5 py-1 text-[10px] ${node.rollbackTargets.includes(candidate.key) ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-500'}`}><input type="checkbox" className="sr-only" checked={node.rollbackTargets.includes(candidate.key)} onChange={() => toggleReference(node.key, 'rollbackTargets', candidate.key)} />{candidate.name}</label>)}</div></fieldset>
+        </div>
+      </div>)}
+    </div>
+  </div>
+}

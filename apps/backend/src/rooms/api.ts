@@ -2,7 +2,11 @@ import type { Env } from "../api";
 import type { UserAuthContext } from "../auth";
 import { getAgentById } from "../data/agents";
 import { assignAgentsToWorkflow, type AssignableAgent } from "../orchestration/assignments";
-import { SOFTWARE_DEVELOPMENT_WORKFLOW } from "../orchestration/software-development";
+import {
+  SOFTWARE_DEVELOPMENT_WORKFLOW,
+  validateWorkflowGraph,
+  type WorkflowGraph,
+} from "../orchestration/software-development";
 import type { RoomAgentMember } from "./turn-router";
 import { getRoomAccess } from "./access";
 
@@ -202,6 +206,31 @@ export async function createWorkflowRun(
   const requirement = typeof body?.requirement === "string" ? body.requirement.trim() : "";
   if (!requirement) return response({ error: "Project requirement is required" }, 400);
   if (requirement.length > 20_000) return response({ error: "Project requirement is too long" }, 413);
+  let workflow: WorkflowGraph = SOFTWARE_DEVELOPMENT_WORKFLOW;
+  if (body?.workflow !== undefined) {
+    try {
+      const candidate = body.workflow as WorkflowGraph;
+      validateWorkflowGraph(candidate);
+      workflow = {
+        id: candidate.id,
+        name: candidate.name.trim(),
+        version: candidate.version,
+        nodes: candidate.nodes.map((node) => ({
+          key: node.key,
+          name: node.name.trim(),
+          kind: node.kind,
+          agentRole: node.agentRole.trim(),
+          dependencies: [...node.dependencies],
+          rollbackTargets: [...node.rollbackTargets],
+          ...(node.parallelGroup ? { parallelGroup: node.parallelGroup.trim() } : {}),
+          weight: node.weight,
+          ...(node.maxReviewRounds ? { maxReviewRounds: node.maxReviewRounds } : {}),
+        })),
+      };
+    } catch (error) {
+      return response({ error: error instanceof Error ? error.message : "Invalid workflow graph" }, 400);
+    }
+  }
   const tokenBudget = body?.tokenBudget;
   const costBudgetUsd = body?.costBudgetUsd;
   const hardBudgetLimit = body?.hardBudgetLimit ?? true;
@@ -231,21 +260,22 @@ export async function createWorkflowRun(
   }));
   const assignableAgents = resolvedMembers.filter((agent): agent is AssignableAgent => agent !== null);
   if (assignableAgents.length === 0) return response({ error: "Room has no active executable Agents" }, 409);
-  const assignments = assignAgentsToWorkflow(SOFTWARE_DEVELOPMENT_WORKFLOW, assignableAgents);
+  const assignments = assignAgentsToWorkflow(workflow, assignableAgents);
 
   const definitionId = crypto.randomUUID();
   const revisionId = crypto.randomUUID();
   const runId = crypto.randomUUID();
   const now = new Date().toISOString();
-  const nodeStatements = SOFTWARE_DEVELOPMENT_WORKFLOW.nodes.map((node) => env.DB!.prepare(
+  const nodeStatements = workflow.nodes.map((node) => env.DB!.prepare(
     `INSERT INTO node_runs
       (id, workflow_run_id, node_key, agent_revision_id, attempt, status, progress,
        input_json, output_json, error_json, version, created_at, updated_at)
-     VALUES (?1, ?2, ?3, NULL, 1, 'pending', 0, '{}', NULL, NULL, 0, ?4, ?4)`,
+     VALUES (?1, ?2, ?3, NULL, 1, 'pending', 0, ?4, NULL, NULL, 0, ?5, ?5)`,
   ).bind(
     crypto.randomUUID(),
     runId,
     node.key,
+    JSON.stringify(node.dependencies.length === 0 ? { requirement } : {}),
     now,
   ));
 
@@ -254,12 +284,12 @@ export async function createWorkflowRun(
       `INSERT INTO workflow_definitions
         (id, project_id, name, current_revision_id, created_by, created_at, updated_at)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`,
-    ).bind(definitionId, room.projectId, SOFTWARE_DEVELOPMENT_WORKFLOW.name, revisionId, auth.userId, now),
+    ).bind(definitionId, room.projectId, workflow.name, revisionId, auth.userId, now),
     env.DB.prepare(
       `INSERT INTO workflow_revisions
         (id, workflow_id, revision_no, graph_json, created_by, created_at)
        VALUES (?1, ?2, 1, ?3, ?4, ?5)`,
-    ).bind(revisionId, definitionId, JSON.stringify(SOFTWARE_DEVELOPMENT_WORKFLOW), auth.userId, now),
+    ).bind(revisionId, definitionId, JSON.stringify(workflow), auth.userId, now),
     env.DB.prepare(
       `INSERT INTO workflow_runs
         (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at)
@@ -271,9 +301,6 @@ export async function createWorkflowRun(
        VALUES (?1, ?2, ?3, ?4, ?5)`,
     ).bind(runId, assignment.nodeKey, assignment.agentId, assignment.agentRole, now)),
     ...nodeStatements,
-    env.DB.prepare(
-      `UPDATE node_runs SET input_json = ?1 WHERE workflow_run_id = ?2 AND node_key = 'prd' AND attempt = 1`,
-    ).bind(JSON.stringify({ requirement }), runId),
     ...(hasBudget ? [env.DB.prepare(
       `INSERT INTO scoped_budgets
         (id, scope_type, scope_id, token_limit, cost_limit_microusd, hard_limit,
@@ -290,6 +317,7 @@ export async function createWorkflowRun(
     roomId,
     status: "queued",
     assignments,
+    workflow,
     budget: hasBudget ? { tokenLimit: tokenBudget, costLimitUsd: costBudgetUsd, hardLimit: hardBudgetLimit, warningPercent: budgetWarningPercent } : null,
   }, 202);
 }

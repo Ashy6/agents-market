@@ -38,6 +38,43 @@
 
 创建工作流时也可在 `POST /rooms/{roomId}/workflow-runs` 中传入 `tokenBudget`、`costBudgetUsd`、`hardBudgetLimit`、`budgetWarningPercent`。项目预算统计项目群聊和项目下工作流的用量；工作流预算只统计带该 `workflowRunId` 的调用。当前项目/工作流预算按累计总量计算，不自动按月清零。
 
+## 可配置工作流 DAG
+
+`POST /rooms/{roomId}/workflow-runs` 可选提交 `workflow`。未提交时使用内置软件开发模板；提交时服务端会校验节点数量、键、类型、角色、依赖、打回目标、权重、审查轮数和有向无环结构。运行创建后保存独立 revision，后续编辑不会改变运行中的实例。
+
+```json
+{
+  "requirement": "开发活动报名系统",
+  "workflow": {
+    "id": "school-project-v1",
+    "name": "学校项目协作流程",
+    "version": 1,
+    "nodes": [
+      {
+        "key": "plan",
+        "name": "制定教学方案",
+        "kind": "task",
+        "agentRole": "teacher-lead",
+        "dependencies": [],
+        "rollbackTargets": [],
+        "weight": 40
+      },
+      {
+        "key": "approval",
+        "name": "校长审批",
+        "kind": "approval",
+        "agentRole": "owner",
+        "dependencies": ["plan"],
+        "rollbackTargets": ["plan"],
+        "weight": 10
+      }
+    ]
+  }
+}
+```
+
+节点类型为 `task | approval | review | merge`。没有相互依赖且处于同一拓扑层的节点会并行执行；下一层必须等待全部依赖成功。审批或审查节点至少要配置一个上游打回目标，多个目标中默认选择拓扑上最近的节点返工。当前 MVP 最多 30 个节点，不支持环路和条件分支。
+
 ## 统一约定
 
 ### Base URL

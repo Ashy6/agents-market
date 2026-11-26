@@ -1,9 +1,12 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import type { Env } from "../api";
 import {
-  SOFTWARE_DEVELOPMENT_WORKFLOW,
   calculateWorkflowProgress,
+  getWorkflowLevels,
+  validateWorkflowGraph,
   type NodeStatus,
+  type WorkflowGraph,
+  type WorkflowNodeDefinition,
 } from "../orchestration/software-development";
 
 export type ProjectWorkflowParams = {
@@ -23,6 +26,20 @@ type NodeCompletionPayload = {
 };
 
 export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowParams> {
+  private async loadGraph(runId: string): Promise<WorkflowGraph> {
+    if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+    const row = await this.env.DB.prepare(
+      `SELECT revision.graph_json AS graphJson
+         FROM workflow_runs run
+         JOIN workflow_revisions revision ON revision.id = run.workflow_revision_id
+        WHERE run.id = ?1`,
+    ).bind(runId).first<{ graphJson: string }>();
+    if (!row) throw new Error(`Workflow run not found: ${runId}`);
+    const graph = JSON.parse(row.graphJson) as WorkflowGraph;
+    validateWorkflowGraph(graph);
+    return graph;
+  }
+
   private async updateNode(runId: string, nodeKey: string, status: string, progress = 0): Promise<void> {
     if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
     const now = new Date().toISOString();
@@ -43,7 +60,7 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     ).bind(runId).all<{ nodeKey: string; status: NodeStatus; progress: number }>();
     const statuses = Object.fromEntries(nodes.results.map((node) => [node.nodeKey, node.status]));
     const nodeProgress = Object.fromEntries(nodes.results.map((node) => [node.nodeKey, node.progress]));
-    const workflowProgress = calculateWorkflowProgress(SOFTWARE_DEVELOPMENT_WORKFLOW, statuses, nodeProgress);
+    const workflowProgress = calculateWorkflowProgress(await this.loadGraph(runId), statuses, nodeProgress);
     await this.env.DB.prepare(
       `UPDATE workflow_runs SET progress = ?1, updated_at = ?2 WHERE id = ?3`,
     ).bind(workflowProgress, now, runId).run();
@@ -160,10 +177,11 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     runId: string,
     reviewNode: string,
     correctionNode: string,
+    maxRounds = 5,
   ) {
-    for (let round = 1; round <= 5; round += 1) {
+    for (let round = 1; round <= maxRounds; round += 1) {
       await step.do(`${reviewNode}-round-${round}-ready`, async () => {
-        await this.updateNode(runId, reviewNode, "reviewing", (round - 1) * 20);
+        await this.updateNode(runId, reviewNode, "reviewing", Math.round(((round - 1) / maxRounds) * 100));
         await this.appendEvent(runId, "review.requested", { nodeKey: reviewNode, round });
         return { round };
       });
@@ -223,14 +241,14 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
 
     await step.do(`${reviewNode}-max-rounds`, async () => {
       await this.updateNode(runId, reviewNode, "blocked", 100);
-      await this.appendEvent(runId, "review.max_rounds_reached", { nodeKey: reviewNode, rounds: 5 });
+      await this.appendEvent(runId, "review.max_rounds_reached", { nodeKey: reviewNode, rounds: maxRounds });
       return { blocked: true };
     });
     const override = await step.waitForEvent<DecisionPayload>(`${reviewNode}-owner-override`, {
       type: `review.owner-decision:${reviewNode}`,
       timeout: "30 days",
     });
-    if (override.payload.decision !== "approved") throw new Error(`${reviewNode} stopped after five rounds`);
+    if (override.payload.decision !== "approved") throw new Error(`${reviewNode} stopped after ${maxRounds} rounds`);
     await step.do(`${reviewNode}-owner-approved`, async () => {
       await this.updateNode(runId, reviewNode, "succeeded", 100);
       await this.appendEvent(runId, "review.owner_override", override.payload, override.payload.actorId);
@@ -238,8 +256,29 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     });
   }
 
+  private async executeNode(
+    step: WorkflowStep,
+    runId: string,
+    node: WorkflowNodeDefinition,
+    graph: WorkflowGraph,
+  ): Promise<void> {
+    const order = getWorkflowLevels(graph).flat().map((item) => item.key);
+    const correctionNode = [...node.rollbackTargets]
+      .sort((left, right) => order.indexOf(right) - order.indexOf(left))[0];
+    if (node.kind === "approval") {
+      await this.waitForApproval(step, runId, node.key, correctionNode);
+      return;
+    }
+    if (node.kind === "review") {
+      await this.runReview(step, runId, node.key, correctionNode, node.maxReviewRounds ?? 5);
+      return;
+    }
+    await this.waitForAgentNode(step, runId, node.key);
+  }
+
   async run(event: Readonly<WorkflowEvent<ProjectWorkflowParams>>, step: WorkflowStep): Promise<unknown> {
     const runId = event.payload.workflowRunId;
+    const graph = await step.do("workflow-load-graph", async () => this.loadGraph(runId));
     await step.do("workflow-start", async () => {
       if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
       await this.env.DB.prepare(
@@ -250,18 +289,9 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     });
 
     try {
-      await this.waitForAgentNode(step, runId, "prd");
-      await this.waitForApproval(step, runId, "prd_approval", "prd");
-      await this.waitForAgentNode(step, runId, "technical_design");
-      await this.waitForApproval(step, runId, "technical_approval", "technical_design");
-      await this.runReview(step, runId, "design_review", "technical_design");
-      await Promise.all([
-        this.waitForAgentNode(step, runId, "frontend"),
-        this.waitForAgentNode(step, runId, "backend"),
-      ]);
-      await this.waitForAgentNode(step, runId, "integration");
-      await this.runReview(step, runId, "delivery_review", "integration");
-      await this.waitForApproval(step, runId, "owner_acceptance", "integration");
+      for (const level of getWorkflowLevels(graph)) {
+        await Promise.all(level.map((node) => this.executeNode(step, runId, node, graph)));
+      }
 
       await step.do("workflow-complete", async () => {
         if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");

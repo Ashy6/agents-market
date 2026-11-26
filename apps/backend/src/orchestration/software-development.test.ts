@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import {
   SOFTWARE_DEVELOPMENT_WORKFLOW,
   calculateWorkflowProgress,
+  getWorkflowLevels,
   getReadyNodeKeys,
   type NodeStatus,
   validateWorkflowGraph,
@@ -32,6 +33,41 @@ describe("software development workflow", () => {
     );
     Object.assign(statuses, { frontend: "succeeded", backend: "running" });
     expect(getReadyNodeKeys(SOFTWARE_DEVELOPMENT_WORKFLOW, statuses)).not.toContain("integration");
+  });
+
+  test("builds serial levels with parallel implementation nodes", () => {
+    expect(getWorkflowLevels(SOFTWARE_DEVELOPMENT_WORKFLOW).map((level) => level.map((node) => node.key)))
+      .toEqual([
+        ["prd"],
+        ["prd_approval"],
+        ["technical_design"],
+        ["technical_approval"],
+        ["design_review"],
+        ["frontend", "backend"],
+        ["integration"],
+        ["delivery_review"],
+        ["owner_acceptance"],
+      ]);
+  });
+
+  test("rejects cycles and review nodes without rollback targets", () => {
+    expect(() => validateWorkflowGraph({
+      id: "cycle",
+      name: "cycle",
+      version: 1,
+      nodes: [
+        { key: "a", name: "A", kind: "task", agentRole: "agent", dependencies: ["b"], rollbackTargets: [], weight: 1 },
+        { key: "b", name: "B", kind: "task", agentRole: "agent", dependencies: ["a"], rollbackTargets: [], weight: 1 },
+      ],
+    })).toThrow("acyclic");
+    expect(() => validateWorkflowGraph({
+      id: "review",
+      name: "review",
+      version: 1,
+      nodes: [
+        { key: "review", name: "Review", kind: "review", agentRole: "reviewer", dependencies: [], rollbackTargets: [], weight: 1 },
+      ],
+    })).toThrow("rollback target");
   });
 
   test("calculates weighted progress", () => {

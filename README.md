@@ -82,6 +82,10 @@ npm run dev:web
 
 工作台支持项目与工作流两级 Token/费用预算。Owner/Admin 可以配置软提示阈值和硬限制；模型网关会把并行调用的最大 Token 与预计费用原子预留，完成后再以真实用量结算，避免并发超支。详细接口见 [apps/backend/src/docs/API.md](file:///Users/ashy/Documents/code/agents-market/apps/backend/src/docs/API.md)。
 
+工作台还提供可视化 DAG 编辑器。启动前可增删节点、设置依赖、Agent 角色、审批/审查、打回目标和并行组；服务端会拒绝环路、未知依赖和非法打回关系，并按拓扑层执行“层内并行、层间串行”。运行启动后 revision 冻结，避免编辑中的图污染正在执行的实例。
+
+Worker 在统一响应出口附加 CORS 头，业务模块不需要分别维护跨域逻辑；WebSocket 升级响应保持原样。允许来源仍由 `CORS_ORIGIN` 白名单控制。
+
 ### GET /health
 
 用于探活。

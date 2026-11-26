@@ -127,6 +127,15 @@ describe('workers backend', () => {
     await expect(res.json()).resolves.toEqual({ ok: true })
   })
 
+  test('adds CORS headers to normal responses at the Worker boundary', async () => {
+    const { worker } = await setupWorker()
+    const res = await worker.fetch(new Request('http://localhost/api/health', {
+      headers: { Origin: 'http://localhost:5173' },
+    }), { CORS_ORIGIN: 'http://localhost:5173' })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173')
+  })
+
   test('GET /agents returns agents list', async () => {
     const { worker } = await setupWorker()
     const res = await worker.fetch(new Request('http://localhost/agents'), {})

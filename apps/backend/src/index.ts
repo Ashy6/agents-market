@@ -90,7 +90,7 @@ async function requireUser(
 //
 // 同时支持 /api 前缀（例如 /api/chat、/api/agents）。
 
-export default {
+const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const corsHeaders = getCorsHeaders(request, env);
@@ -551,4 +551,21 @@ export default {
   ): Promise<void> {
     context.waitUntil(runAutomaticExecutions(env));
   },
+};
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const response = await worker.fetch(request, env);
+    if (response.status === 101 || response.webSocket) return response;
+    const headers = new Headers(response.headers);
+    for (const [name, value] of Object.entries(getCorsHeaders(request, env))) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  },
+  scheduled: worker.scheduled,
 };

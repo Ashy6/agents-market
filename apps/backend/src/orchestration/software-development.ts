@@ -49,9 +49,48 @@ export const SOFTWARE_DEVELOPMENT_WORKFLOW: WorkflowGraph = {
 };
 
 export function validateWorkflowGraph(graph: WorkflowGraph): void {
+  if (!graph || typeof graph !== "object") throw new Error("Workflow graph is required");
+  if (typeof graph.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(graph.id)) {
+    throw new Error("Workflow id must contain 1-64 letters, numbers, underscores or hyphens");
+  }
+  if (typeof graph.name !== "string" || graph.name.trim().length < 1 || graph.name.length > 120) {
+    throw new Error("Workflow name must contain 1-120 characters");
+  }
+  if (!Number.isInteger(graph.version) || graph.version < 1) throw new Error("Workflow version must be a positive integer");
+  if (!Array.isArray(graph.nodes) || graph.nodes.length < 1 || graph.nodes.length > 30) {
+    throw new Error("Workflow must contain 1-30 nodes");
+  }
+  for (const node of graph.nodes) {
+    if (!node || typeof node !== "object") throw new Error("Workflow nodes must be objects");
+    if (typeof node.key !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(node.key)) {
+      throw new Error("Node keys must contain 1-64 letters, numbers, underscores or hyphens and start with a letter");
+    }
+    if (typeof node.name !== "string" || node.name.trim().length < 1 || node.name.length > 120) {
+      throw new Error(`Node ${node.key} name must contain 1-120 characters`);
+    }
+    if (!["task", "approval", "review", "merge"].includes(node.kind)) throw new Error(`Invalid node kind: ${node.key}`);
+    if (typeof node.agentRole !== "string" || node.agentRole.length < 1 || node.agentRole.length > 80) {
+      throw new Error(`Node ${node.key} agentRole is required`);
+    }
+    if (!Array.isArray(node.dependencies) || !Array.isArray(node.rollbackTargets)) {
+      throw new Error(`Node ${node.key} dependencies and rollbackTargets must be arrays`);
+    }
+    if ((node.kind === "approval" || node.kind === "review") && node.rollbackTargets.length < 1) {
+      throw new Error(`Node ${node.key} requires at least one rollback target`);
+    }
+    if (!Number.isFinite(node.weight) || node.weight <= 0 || node.weight > 1000) {
+      throw new Error("Workflow node weights must be positive and at most 1000");
+    }
+    if (node.parallelGroup !== undefined && (typeof node.parallelGroup !== "string" || node.parallelGroup.length > 64)) {
+      throw new Error(`Node ${node.key} parallelGroup must be at most 64 characters`);
+    }
+    if (node.kind === "review" && node.maxReviewRounds !== undefined &&
+      (!Number.isInteger(node.maxReviewRounds) || node.maxReviewRounds < 1 || node.maxReviewRounds > 10)) {
+      throw new Error(`Node ${node.key} maxReviewRounds must be an integer from 1 to 10`);
+    }
+  }
   const byKey = new Map(graph.nodes.map((node) => [node.key, node]));
   if (byKey.size !== graph.nodes.length) throw new Error("Workflow node keys must be unique");
-  if (graph.nodes.some((node) => node.weight <= 0)) throw new Error("Workflow node weights must be positive");
 
   for (const node of graph.nodes) {
     for (const dependency of node.dependencies) {
@@ -60,6 +99,25 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     }
     for (const target of node.rollbackTargets) {
       if (!byKey.has(target)) throw new Error(`Unknown rollback target: ${target}`);
+    }
+  }
+
+  const isAncestor = (node: WorkflowNodeDefinition, candidate: string): boolean => {
+    const queue = [...node.dependencies];
+    const seen = new Set<string>();
+    while (queue.length > 0) {
+      const key = queue.shift()!;
+      if (key === candidate) return true;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push(...(byKey.get(key)?.dependencies ?? []));
+    }
+    return false;
+  };
+  for (const node of graph.nodes) {
+    if (node.kind !== "approval" && node.kind !== "review") continue;
+    for (const target of node.rollbackTargets) {
+      if (!isAncestor(node, target)) throw new Error(`Rollback target ${target} must be an ancestor of ${node.key}`);
     }
   }
 
@@ -77,6 +135,23 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     }
   }
   if (visited !== graph.nodes.length) throw new Error("Workflow graph must be acyclic");
+}
+
+export function getWorkflowLevels(graph: WorkflowGraph): WorkflowNodeDefinition[][] {
+  validateWorkflowGraph(graph);
+  const completed = new Set<string>();
+  const remaining = new Map(graph.nodes.map((node) => [node.key, node]));
+  const levels: WorkflowNodeDefinition[][] = [];
+  while (remaining.size > 0) {
+    const level = graph.nodes.filter((node) => remaining.has(node.key) && node.dependencies.every((key) => completed.has(key)));
+    if (level.length === 0) throw new Error("Workflow graph must be acyclic");
+    levels.push(level);
+    for (const node of level) {
+      completed.add(node.key);
+      remaining.delete(node.key);
+    }
+  }
+  return levels;
 }
 
 export function getReadyNodeKeys(
