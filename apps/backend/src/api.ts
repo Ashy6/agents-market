@@ -25,6 +25,11 @@ export type Env = RegistryEnv & AuthEnv & {
   AGENT_INDEX?: VectorizeIndex;
   MODEL_PRICE_OVERRIDES_JSON?: string;
   GATEWAY_BOOTSTRAP_KEY?: string;
+  AUTO_AGENT_EXECUTION?: string;
+  AUTO_AGENT_ALLOWED_PROVIDERS?: string;
+  AUTO_AGENT_MAX_PARALLEL?: string;
+  AUTO_AGENT_MAX_ATTEMPTS?: string;
+  AUTO_AGENT_MAX_OUTPUT_TOKENS?: string;
   /**
    * 允许跨域请求的来源列表。
    * - 空字符串：只允许同源请求

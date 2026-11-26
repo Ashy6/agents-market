@@ -22,6 +22,10 @@ import {
 } from "./orchestration/execution-api";
 import { planAgentTeam } from "./orchestration/team-plan";
 import {
+  getAutomaticExecutorPolicy,
+  runAutomaticExecutions,
+} from "./orchestration/automatic-executor";
+import {
   createProject,
   createProjectRoom,
   createWorkflowRun,
@@ -115,6 +119,30 @@ export default {
       } catch (error) {
         return authenticationErrorResponse(error, corsHeaders);
       }
+    }
+
+    if (pathname === "/automation/executor" && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return jsonResponse(
+        { policy: getAutomaticExecutorPolicy(env) },
+        { status: 200, headers: corsHeaders },
+      );
+    }
+
+    if (pathname === "/automation/executor/run" && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      if (auth.organizationRole !== "owner" && auth.organizationRole !== "admin") {
+        return jsonResponse(
+          { error: "Only organization owners and admins can run the executor" },
+          { status: 403, headers: corsHeaders },
+        );
+      }
+      return jsonResponse(
+        await runAutomaticExecutions(env, auth.organizationId),
+        { status: 200, headers: corsHeaders },
+      );
     }
 
     const socketTokenMatch = /^\/rooms\/([^/]+)\/socket-token$/.exec(pathname);
@@ -437,5 +465,13 @@ export default {
       { error: "Not Found，未匹配到任何路由" },
       { status: 404, headers: corsHeaders }
     );
+  },
+
+  async scheduled(
+    _event: ScheduledController,
+    env: Env,
+    context: ExecutionContext,
+  ): Promise<void> {
+    context.waitUntil(runAutomaticExecutions(env));
   },
 };

@@ -31,6 +31,9 @@
   - `OPENAI_MODEL_ID`（可选，默认 `gpt-4o-mini`）
 - 后端运行配置：
   - `CORS_ORIGIN`（默认 `http://localhost:5173`）
+  - `AUTO_AGENT_EXECUTION`：设为 `enabled` 后，Cron 才会自动领取并执行工作流节点
+  - `AUTO_AGENT_ALLOWED_PROVIDERS`：允许数据出境的模型服务商白名单，例如 `openai` 或 `deepseek,volcengine`；空值表示全部拒绝
+  - `AUTO_AGENT_MAX_PARALLEL`、`AUTO_AGENT_MAX_ATTEMPTS`、`AUTO_AGENT_MAX_OUTPUT_TOKENS`：并发、失败重试和单节点输出上限
 
 - 前端配置：
   - `VITE_BACKEND_CHAT_API`（可选，前端调用地址覆盖；不配则默认 `http://localhost:3300/chat`）
@@ -60,6 +63,8 @@ npm run dev:web
 - <http://localhost:5173/>
 
 ## API
+
+自动执行器每分钟扫描一次可执行节点，复用节点租约锁与 `/v1/chat/completions` 的预算、Token 和费用记录。它默认关闭；只有同时设置执行开关和服务商白名单才会向外部模型发送节点上下文。组织 Owner/Admin 还可以调用 `POST /automation/executor/run` 手动触发一轮，`GET /automation/executor` 查看当前非敏感策略。
 
 ### GET /health
 

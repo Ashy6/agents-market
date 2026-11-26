@@ -9,6 +9,14 @@ upload_source_maps = true
 [vars]
 AUTH_MODE = "oidc"
 CORS_ORIGIN = "https://agents-market.pages.dev,https://market.rowlandw3ai.shop"
+AUTO_AGENT_EXECUTION = "disabled"
+AUTO_AGENT_ALLOWED_PROVIDERS = ""
+AUTO_AGENT_MAX_PARALLEL = "2"
+AUTO_AGENT_MAX_ATTEMPTS = "3"
+AUTO_AGENT_MAX_OUTPUT_TOKENS = "1600"
+
+[triggers]
+crons = ["* * * * *"]
 
 [observability]
 enabled = true
@@ -47,6 +55,8 @@ database_id = "local"
 [env.local.vars]
 AUTH_MODE = "disabled"
 CORS_ORIGIN = "http://localhost:5173"
+AUTO_AGENT_EXECUTION = "disabled"
+AUTO_AGENT_ALLOWED_PROVIDERS = ""
 
 [[env.local.workflows]]
 name = "agents-market-project-orchestration-local"

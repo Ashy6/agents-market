@@ -76,3 +76,11 @@ INTERNAL_TOKEN_SECRET=replace-with-at-least-32-random-characters
 # 可选：覆盖模型目录单价，单位为 USD / 1M Token。
 # 自定义 Endpoint 或提供商调价后可热更新，无需修改业务代码。
 # MODEL_PRICE_OVERRIDES_JSON={"doubao-pro-32k":{"inputUsdPerMillion":0.11,"outputUsdPerMillion":0.28}}
+
+# 自动子 Agent 执行器默认关闭。启用前必须明确允许数据发送到哪些模型服务商。
+# 节点调用会复用网关预算、计量与价格记录，并在发送前做基础密钥脱敏。
+AUTO_AGENT_EXECUTION=disabled
+AUTO_AGENT_ALLOWED_PROVIDERS=
+AUTO_AGENT_MAX_PARALLEL=2
+AUTO_AGENT_MAX_ATTEMPTS=3
+AUTO_AGENT_MAX_OUTPUT_TOKENS=1600
