@@ -1,7 +1,9 @@
 import {
   buildExecutionMessages,
+  buildReviewMessages,
   getAutomaticExecutorPolicy,
   redactExecutionData,
+  parseReviewDecision,
   runAutomaticExecutions,
 } from "./automatic-executor";
 
@@ -50,6 +52,26 @@ describe("automatic Agent executor", () => {
     expect(messages[0].content).toContain("不得输出任何密钥");
     expect(messages[1].content).toContain("frontend");
     expect(messages[1].content).toContain("technical_design");
+  });
+
+  test("requires a structured evidence-based review decision", () => {
+    expect(parseReviewDecision('```json\n{"decision":"needs_changes","reason":"缺少鉴权边界","findings":["未定义 401 响应"]}\n```')).toEqual({
+      decision: "needs_changes",
+      reason: "缺少鉴权边界",
+      findings: ["未定义 401 响应"],
+    });
+    expect(() => parseReviewDecision('{"decision":"approved"}')).toThrow("missing_review_reason");
+    expect(() => parseReviewDecision("直接通过")).toThrow("invalid_review_json");
+  });
+
+  test("builds a redacted review prompt for the requested round", () => {
+    const messages = buildReviewMessages(
+      { nodeKey: "design_review", reviewRound: 2, systemPrompt: "secret=hidden-value 独立审查" },
+      { upstreamOutputs: { technical_design: "API contract" } },
+    );
+    expect(messages[0].content).not.toContain("hidden-value");
+    expect(messages[1].content).toContain("第 2 轮审查");
+    expect(messages[1].content).toContain("needs_changes");
   });
 
   test("does not touch storage while disabled", async () => {

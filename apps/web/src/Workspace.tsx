@@ -16,6 +16,7 @@ type NodeRun = {
   leaseExpiresAt?: string | null
   assignedAgentId?: string | null
   agentRole?: string | null
+  errorJson?: string | null
 }
 type ChatMessage = {
   id: string
@@ -316,6 +317,22 @@ export default function Workspace() {
     })
   }
 
+  const decideReview = async (nodeKey: string, decision: 'approved' | 'rejected') => {
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: `review.owner-decision:${nodeKey}`, payload: { decision } }),
+    })
+    if (!response.ok) setError('提交审查兜底决定失败')
+  }
+
+  const retryReview = async (nodeRunId: string) => {
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/node-runs/${nodeRunId}/retry-review`, {
+      method: 'POST',
+    })
+    if (!response.ok) setError('重新执行自动审查失败')
+  }
+
   return (
     <div className="h-screen bg-slate-100 text-slate-900 flex flex-col">
       <header className="h-16 bg-slate-950 text-white px-5 flex items-center gap-4">
@@ -389,6 +406,8 @@ export default function Workspace() {
               const run = runByKey.get(node.key)
               const status = run?.status || 'pending'
               const assignedAgent = agents.find((agent) => agent.id === run?.assignedAgentId)
+              let automaticReviewFailed = false
+              try { automaticReviewFailed = JSON.parse(run?.errorJson || '{}').code === 'automatic_review_failed' } catch { /* ignore malformed error */ }
               return <div key={node.key} className="relative rounded-xl border bg-white p-4 shadow-sm">
                 <div className="flex items-center gap-3">
                   <span className="w-7 h-7 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs">{index + 1}</span>
@@ -400,6 +419,15 @@ export default function Workspace() {
                 {node.kind === 'approval' && status === 'blocked' && <div className="mt-3 flex gap-2 justify-end">
                   <button onClick={() => void decide(node.key, 'rejected')} className="text-sm border border-red-300 text-red-700 rounded px-3 py-1">打回</button>
                   <button onClick={() => void decide(node.key, 'approved')} className="text-sm bg-emerald-600 text-white rounded px-3 py-1">批准</button>
+                </div>}
+                {node.kind === 'review' && status === 'blocked' && automaticReviewFailed && run && <div className="mt-3 flex items-center justify-between gap-3 rounded bg-amber-50 p-2 text-xs text-amber-800">
+                  <span>自动审查连续失败，已停止重试以保护预算。</span>
+                  <button onClick={() => void retryReview(run.id)} className="shrink-0 rounded bg-amber-600 px-3 py-1 text-white">重新审查</button>
+                </div>}
+                {node.kind === 'review' && status === 'blocked' && !automaticReviewFailed && <div className="mt-3 flex items-center justify-end gap-2">
+                  <span className="mr-auto text-xs text-orange-700">已达到最大审查轮数，请甲方决定。</span>
+                  <button onClick={() => void decideReview(node.key, 'rejected')} className="text-sm border border-red-300 text-red-700 rounded px-3 py-1">停止流程</button>
+                  <button onClick={() => void decideReview(node.key, 'approved')} className="text-sm bg-emerald-600 text-white rounded px-3 py-1">甲方强制通过</button>
                 </div>}
               </div>
             })}

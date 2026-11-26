@@ -370,11 +370,67 @@ export async function sendWorkflowEvent(
       reason: typeof (body.payload as Record<string, unknown>).reason === "string"
         ? (body.payload as Record<string, unknown>).reason
         : undefined,
+      findings: Array.isArray((body.payload as Record<string, unknown>).findings)
+        ? ((body.payload as Record<string, unknown>).findings as unknown[])
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.slice(0, 1000))
+            .slice(0, 20)
+        : [],
     };
   }
   const instance = await env.PROJECT_WORKFLOW.get(runId);
   await instance.sendEvent({ type, payload });
   return response({ accepted: true }, 202);
+}
+
+export async function retryAutomaticReview(
+  env: Env,
+  auth: UserAuthContext,
+  runId: string,
+  nodeRunId: string,
+): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  if (auth.organizationRole !== "owner" && auth.organizationRole !== "admin") {
+    return response({ error: "Only organization owners and admins can retry reviews" }, 403);
+  }
+  const node = await env.DB.prepare(
+    `SELECT nr.id, nr.node_key AS nodeKey, nr.status, nr.error_json AS errorJson
+       FROM node_runs nr
+       JOIN workflow_runs wr ON wr.id = nr.workflow_run_id
+       JOIN project_rooms room ON room.id = wr.room_id
+       JOIN projects project ON project.id = room.project_id
+      WHERE nr.id = ?1 AND nr.workflow_run_id = ?2 AND project.organization_id = ?3
+        AND nr.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
+          WHERE latest.workflow_run_id = nr.workflow_run_id AND latest.node_key = nr.node_key)`,
+  ).bind(nodeRunId, runId, auth.organizationId).first<{ id: string; nodeKey: string; status: string; errorJson: string | null }>();
+  if (!node) return response({ error: "Review node not found" }, 404);
+  let errorCode = "";
+  let round = 0;
+  try {
+    const parsed = node.errorJson ? JSON.parse(node.errorJson) as { code?: string; round?: number } : {};
+    errorCode = parsed.code ?? "";
+    round = Number.isInteger(parsed.round) ? Number(parsed.round) : 0;
+  } catch { /* invalid error is not retryable */ }
+  if (node.status !== "blocked" || errorCode !== "automatic_review_failed") {
+    return response({ error: "Only automatically failed review nodes can be retried" }, 409);
+  }
+  const now = new Date().toISOString();
+  const updated = await env.DB.prepare(
+    `UPDATE node_runs SET status = 'reviewing', error_json = NULL,
+            lease_owner = NULL, lease_expires_at = NULL, version = version + 1, updated_at = ?1
+      WHERE id = ?2 AND status = 'blocked'`,
+  ).bind(now, nodeRunId).run();
+  if (updated.meta.changes !== 1) return response({ error: "Review node changed; refresh and try again" }, 409);
+  await env.DB.prepare(
+    `INSERT INTO workflow_events
+      (id, workflow_run_id, sequence_no, event_type, actor_type, actor_id, payload_json, created_at)
+     SELECT ?1, ?2, COALESCE(MAX(sequence_no), 0) + 1, 'review.retry-requested',
+            'user', ?3, ?4, ?5 FROM workflow_events WHERE workflow_run_id = ?2`,
+  ).bind(
+    crypto.randomUUID(), runId, auth.userId,
+    JSON.stringify({ nodeKey: node.nodeKey, round }), now,
+  ).run();
+  return response({ accepted: true, nodeRunId, status: "reviewing" }, 202);
 }
 
 export async function getWorkflowRun(

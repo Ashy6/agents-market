@@ -68,6 +68,8 @@ npm run dev:web
 
 自动执行器每分钟扫描一次可执行节点，复用节点租约锁与 `/v1/chat/completions` 的预算、Token 和费用记录。它默认关闭；只有同时设置执行开关和服务商白名单才会向外部模型发送节点上下文。组织 Owner/Admin 还可以调用 `POST /automation/executor/run` 手动触发一轮，`GET /automation/executor` 查看当前非敏感策略。
 
+同一执行器也处理 `reviewing` 状态的独立审查节点。审查 Agent 必须返回 `approved / needs_changes / rejected`、理由和问题列表；非通过结果会触发工作流既有的打回与下一轮审查。单轮自动审查连续失败达到上限时节点转为 `blocked`，Owner/Admin 可调用 `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/retry-review` 恢复该轮；真正达到五轮上限后仍由甲方决定停止或强制通过。
+
 群聊自动回复也默认关闭。启用后，`@指定 Agent` 只进入该 Agent 的发言队列，`@all` 按群成员的 `workflowOrder` 逐个调用；上一位回复结束后才会释放下一位。新消息不会覆盖正在执行的消息，而是进入 Durable Object 的持久化待处理队列。所有回复会写入 `chat_messages`，刷新页面后可从 `GET /rooms/{roomId}/messages` 恢复。
 
 ### GET /health

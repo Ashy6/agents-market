@@ -35,6 +35,7 @@ import {
   listRoomMessages,
   listProjectRooms,
   listProjects,
+  retryAutomaticReview,
   sendWorkflowEvent,
   updateProjectRoomMembers,
 } from "./rooms/api";
@@ -293,6 +294,18 @@ export default {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return getWorkflowRun(env, auth, decodeURIComponent(workflowGetMatch[1]));
+    }
+
+    const retryReviewMatch = /^\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/retry-review$/.exec(pathname);
+    if (retryReviewMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return retryAutomaticReview(
+        env,
+        auth,
+        decodeURIComponent(retryReviewMatch[1]),
+        decodeURIComponent(retryReviewMatch[2]),
+      );
     }
 
     const internalWorkflowEventMatch = /^\/internal\/workflow-runs\/([^/]+)\/events$/.exec(pathname);
