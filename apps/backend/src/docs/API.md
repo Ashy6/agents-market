@@ -2,6 +2,18 @@
 
 这份文档以“前端/调用方视角”描述接口：接口地址、入参、出参、错误码、以及推荐的调用方式与示例。
 
+## 开发者网关用量与预算
+
+开发者网关使用 `Authorization: Bearer <GATEWAY_BOOTSTRAP_KEY>`：
+
+- `GET /v1/models`：模型目录及 USD/百万 Token 单价；自定义 Endpoint 未配置单价时 `pricing=null`。
+- `POST /v1/chat/completions`：完成响应的 `usage` 包含 `estimated_cost_usd`。
+- `GET /v1/usage/summary`：本月请求数、输入/输出 Token、估算费用和预算。
+- `GET /v1/budget`：读取月度 Token/费用预算。
+- `PUT /v1/budget`：更新 `monthlyTokenLimit`、`monthlyCostLimitUsd` 和 `hardLimit`。
+
+费用是依据目录价计算的估算值，不替代模型提供商最终账单。单价可通过 `MODEL_PRICE_OVERRIDES_JSON` 覆盖。
+
 ## 统一约定
 
 ### Base URL
@@ -93,6 +105,7 @@ export type AgentListItem = {
   modelId: string
   systemPrompt: string
   temperature: number
+  category: string
 }
 
 export type AgentListResponseBody = {

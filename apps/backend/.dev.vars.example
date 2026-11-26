@@ -72,3 +72,7 @@ CORS_ORIGIN=http://localhost:5173
 
 # Agent/Workflow 内部令牌，至少 32 字符；线上通过 wrangler secret put 设置。
 INTERNAL_TOKEN_SECRET=replace-with-at-least-32-random-characters
+
+# 可选：覆盖模型目录单价，单位为 USD / 1M Token。
+# 自定义 Endpoint 或提供商调价后可热更新，无需修改业务代码。
+# MODEL_PRICE_OVERRIDES_JSON={"doubao-pro-32k":{"inputUsdPerMillion":0.11,"outputUsdPerMillion":0.28}}

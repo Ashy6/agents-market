@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { authFetch } from './auth'
 
-type Agent = { id: string; name: string; modelId: string }
+type Agent = { id: string; name: string; modelId: string; category?: string }
 type Project = { id: string; name: string }
 type Room = { id: string; name: string; socketPath?: string }
 type WorkflowNode = { key: string; name: string; kind: string; parallelGroup?: string }
@@ -43,6 +43,13 @@ export default function Workspace() {
   const socketRef = useRef<WebSocket | null>(null)
 
   const runByKey = useMemo(() => new Map(nodeRuns.map((node) => [node.nodeKey, node])), [nodeRuns])
+  const selectedCategoryCounts = useMemo(() => agents
+    .filter((agent) => selectedAgents.includes(agent.id))
+    .reduce<Record<string, number>>((counts, agent) => {
+      const category = agent.category || '未分类'
+      counts[category] = (counts[category] || 0) + 1
+      return counts
+    }, {}), [agents, selectedAgents])
 
   const loadProjects = async () => {
     const response = await authFetch(`${apiBase}/projects`)
@@ -199,11 +206,12 @@ export default function Workspace() {
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[42%_58%] gap-px bg-slate-300">
         <section className="bg-white flex flex-col min-h-0">
           <div className="p-3 border-b">
-            <div className="font-medium">群聊成员</div>
+            <div className="flex items-center justify-between gap-3"><div className="font-medium">群聊成员</div><span className="text-xs text-slate-500">{selectedAgents.length} 个子 Agent · {Object.keys(selectedCategoryCounts).length} 类</span></div>
+            <div className="mt-2 flex flex-wrap gap-1.5">{Object.entries(selectedCategoryCounts).map(([category, count]) => <span key={category} className="rounded-full bg-slate-100 px-2 py-1 text-[11px] text-slate-600">{category} {count}</span>)}</div>
             <div className="mt-2 flex flex-wrap gap-2">
               {agents.map((agent) => <label key={agent.id} className="text-xs border rounded-full px-2 py-1">
                 <input type="checkbox" checked={selectedAgents.includes(agent.id)} onChange={() => setSelectedAgents((current) => current.includes(agent.id) ? current.filter((id) => id !== agent.id) : [...current, agent.id])} className="mr-1" />
-                {agent.name}
+                {agent.name}<span className="ml-1 text-slate-400">· {agent.category || '未分类'}</span>
               </label>)}
             </div>
           </div>

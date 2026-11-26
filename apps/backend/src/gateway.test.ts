@@ -35,9 +35,19 @@ test("disables the developer API without its secret and rejects incorrect keys",
 
 test("lists only configured text models", async () => {
   const response = await call("/v1/models");
-  const body = await response.json() as { data: Array<{ id: string }> };
+  const body = await response.json() as { data: Array<{ id: string; pricing: unknown }> };
   expect(response.status).toBe(200);
   expect(body.data.map(({ id }) => id)).toEqual(["gpt-4o", "gpt-4o-mini"]);
+  expect(body.data.every(({ pricing }) => pricing !== null)).toBe(true);
+});
+
+test("returns an empty usage summary when D1 is not bound", async () => {
+  const response = await call("/v1/usage/summary");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    usage: { requests: 0, totalTokens: 0, estimatedCostUsd: 0 },
+    budget: null,
+  });
 });
 
 test("rejects unsupported streaming and conflicting token limits", async () => {

@@ -23,6 +23,7 @@ export type Env = RegistryEnv & AuthEnv & {
   PROJECT_WORKFLOW?: Workflow<ProjectWorkflowParams>;
   ARTIFACTS?: R2Bucket;
   AGENT_INDEX?: VectorizeIndex;
+  MODEL_PRICE_OVERRIDES_JSON?: string;
   GATEWAY_BOOTSTRAP_KEY?: string;
   /**
    * 允许跨域请求的来源列表。
@@ -39,6 +40,7 @@ export type AgentListItem = {
   modelId: string;
   systemPrompt: string;
   temperature: number;
+  category: string;
 };
 
 export type AgentListResponseBody = {
@@ -76,7 +78,7 @@ export function getCorsHeaders(
       : null;
 
   const headers: Record<string, string> = {
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Artifact-Type",
     "Vary": "Origin",
   };
@@ -114,6 +116,7 @@ export async function handleAgents(
     name: a.name,
     systemPrompt: a.systemPrompt,
     temperature: a.temperature,
+    category: a.category,
   }));
 
   const payload: AgentListResponseBody = { items };
@@ -170,6 +173,7 @@ export async function handleCreateAgent(
       modelId: created.modelId,
       systemPrompt: created.systemPrompt,
       temperature: created.temperature,
+      category: created.category,
     };
     return jsonResponse(payload, { status: 201, headers: corsHeaders });
   } catch (error) {

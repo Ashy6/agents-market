@@ -46,6 +46,7 @@ database_id = "local"
 
 [env.local.vars]
 AUTH_MODE = "disabled"
+CORS_ORIGIN = "http://localhost:5173"
 
 [[env.local.workflows]]
 name = "agents-market-project-orchestration-local"

@@ -29,6 +29,14 @@
 - `workflow_events` 是只追加事件流；百分比是节点权重计算结果，不允许由 Agent 自报。
 - 打回只允许指向工作流模板声明的 `rollbackTargets`，并创建新的 node attempt，不能改写旧执行记录。
 
-## 尚未自动创建的线上资源
+## Token 与费用治理
 
-D1、R2、Vectorize、Durable Object 和 Workflow 都会改变 Cloudflare 账户状态，部分能力还会产生费用，因此仓库改造不会自动创建或部署它们。确认账户、区域、命名和认证方案后再执行远端创建。
+- `gateway_usage_events` 按请求记录模型、输入/输出 Token 和估算费用，费用使用整数 micro-USD 保存，避免浮点累计误差。
+- `gateway_budgets` 保存月度 Token 与费用预算，并支持软告警和硬拦截。
+- 控制台请求前使用输入近似 Token 与最大输出 Token 计算上界；请求后使用提供商返回的实际 Token 重新估算。
+- 模型单价集中在 `src/billing/pricing.ts`，可通过 `MODEL_PRICE_OVERRIDES_JSON` 覆盖。火山方舟自定义 Endpoint 必须按控制台实际模型配置单价。
+- 费用均标记为估算，提供商账单仍是结算真相源。
+
+## 线上资源状态
+
+D1、R2、Vectorize、Durable Object 和 Workflow 已创建并部署。新增 migration 必须先执行远端迁移，再发布依赖新表的 Worker 版本。

@@ -3,12 +3,62 @@ import { getCorsHeaders, jsonResponse, type Env } from "./api";
 import { MODEL_LIST, type ModelCatalogItem } from "./data/list";
 import { checkProviderConfiguration } from "./lib/ai/providers";
 import { getModel } from "./lib/ai/registry";
+import {
+  estimateCostMicrousd,
+  estimateTextTokens,
+  getModelPrice,
+  microusdToUsd,
+} from "./billing/pricing";
 
 const MAX_OUTPUT_TOKENS = 4096;
 const MAX_INPUT_CHARACTERS = 100_000;
 const COMPLETION_FIELDS = new Set([
   "model", "messages", "stream", "temperature", "max_tokens", "max_completion_tokens",
 ]);
+
+function monthStart(): string {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+}
+
+async function readUsageSummary(env: Env) {
+  const emptyUsage = { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 };
+  if (!env.DB) return { month: monthStart().slice(0, 7), usage: emptyUsage, budget: null };
+  const [usage, budget] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS requests,
+              COALESCE(SUM(input_tokens), 0) AS inputTokens,
+              COALESCE(SUM(output_tokens), 0) AS outputTokens,
+              COALESCE(SUM(total_tokens), 0) AS totalTokens,
+              COALESCE(SUM(estimated_cost_microusd), 0) AS estimatedCostMicrousd
+         FROM gateway_usage_events WHERE created_at >= ?1`,
+    ).bind(monthStart()).first<{
+      requests: number; inputTokens: number; outputTokens: number;
+      totalTokens: number; estimatedCostMicrousd: number;
+    }>(),
+    env.DB.prepare(
+      `SELECT monthly_token_limit AS monthlyTokenLimit,
+              monthly_cost_limit_microusd AS monthlyCostLimitMicrousd,
+              hard_limit AS hardLimit
+         FROM gateway_budgets WHERE id = 'default'`,
+    ).first<{ monthlyTokenLimit: number | null; monthlyCostLimitMicrousd: number | null; hardLimit: number }>(),
+  ]);
+  return {
+    month: monthStart().slice(0, 7),
+    usage: usage ? {
+      requests: usage.requests,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+      estimatedCostUsd: microusdToUsd(usage.estimatedCostMicrousd) ?? 0,
+    } : emptyUsage,
+    budget: budget ? {
+      monthlyTokenLimit: budget.monthlyTokenLimit,
+      monthlyCostLimitUsd: microusdToUsd(budget.monthlyCostLimitMicrousd),
+      hardLimit: budget.hardLimit === 1,
+    } : null,
+  };
+}
 
 async function matchesKey(candidate: string, secret: string): Promise<boolean> {
   const encoder = new TextEncoder();
@@ -57,13 +107,16 @@ export async function handleGateway(request: Request, env: Env, path: string): P
     return jsonResponse({ error: { message, type, param: null, code } }, { status, headers });
   }
 
-  if (path !== "/v1/models" && path !== "/v1/chat/completions") {
+  if (!["/v1/models", "/v1/chat/completions", "/v1/usage/summary", "/v1/budget"].includes(path)) {
     return error(404, "not_found", "Unknown API endpoint.");
   }
 
-  const method = path === "/v1/models" ? "GET" : "POST";
-  if (request.method !== method) {
-    headers.set("allow", method);
+  const method = path === "/v1/chat/completions" ? "POST" : path === "/v1/budget" ? request.method : "GET";
+  const methodAllowed = path === "/v1/budget"
+    ? request.method === "GET" || request.method === "PUT"
+    : request.method === method;
+  if (!methodAllowed) {
+    headers.set("allow", path === "/v1/budget" ? "GET, PUT" : method);
     return error(405, "method_not_allowed", "Unsupported HTTP method.");
   }
 
@@ -77,12 +130,46 @@ export async function handleGateway(request: Request, env: Env, path: string): P
   }
 
   const models = listGatewayModels(env);
+  if (path === "/v1/usage/summary") {
+    return jsonResponse(await readUsageSummary(env), { headers });
+  }
+
+  if (path === "/v1/budget") {
+    if (request.method === "GET") {
+      return jsonResponse((await readUsageSummary(env)).budget, { headers });
+    }
+    if (!env.DB) return error(503, "database_unavailable", "D1 is required to store budgets.", "server_error");
+    let budgetBody: unknown;
+    try { budgetBody = await request.json(); } catch { return error(400, "invalid_json", "Request body must be valid JSON."); }
+    const value = budgetBody as Record<string, unknown>;
+    const tokenLimit = value?.monthlyTokenLimit;
+    const costLimit = value?.monthlyCostLimitUsd;
+    const hardLimit = value?.hardLimit;
+    if (!Number.isInteger(tokenLimit) || Number(tokenLimit) < 1 || Number(tokenLimit) > 1_000_000_000) {
+      return error(400, "invalid_token_budget", "monthlyTokenLimit must be an integer from 1 to 1,000,000,000.");
+    }
+    if (typeof costLimit !== "number" || !Number.isFinite(costLimit) || costLimit <= 0 || costLimit > 1_000_000) {
+      return error(400, "invalid_cost_budget", "monthlyCostLimitUsd must be greater than 0.");
+    }
+    if (typeof hardLimit !== "boolean") return error(400, "invalid_hard_limit", "hardLimit must be boolean.");
+    await env.DB.prepare(
+      `INSERT INTO gateway_budgets
+        (id, monthly_token_limit, monthly_cost_limit_microusd, hard_limit, updated_at)
+       VALUES ('default', ?1, ?2, ?3, ?4)
+       ON CONFLICT(id) DO UPDATE SET monthly_token_limit = excluded.monthly_token_limit,
+         monthly_cost_limit_microusd = excluded.monthly_cost_limit_microusd,
+         hard_limit = excluded.hard_limit, updated_at = excluded.updated_at`,
+    ).bind(tokenLimit, Math.round(costLimit * 1_000_000), hardLimit ? 1 : 0, new Date().toISOString()).run();
+    return jsonResponse((await readUsageSummary(env)).budget, { headers });
+  }
+
   if (path === "/v1/models") {
     const data = models.map(({ modelId, provider }) => ({
       id: modelId,
       object: "model",
       created: 0,
       owned_by: provider,
+      pricing: getModelPrice(modelId, env),
     }));
     return jsonResponse({ object: "list", data }, { headers });
   }
@@ -147,6 +234,21 @@ export async function handleGateway(request: Request, env: Env, path: string): P
     return error(400, "invalid_temperature", "temperature must be a number from 0 to 2.");
   }
 
+  const selectedModel = models.find((model) => model.modelId === modelId)!;
+  const price = getModelPrice(modelId, env);
+  const estimatedInputTokens = messages.reduce((total, message) => total + estimateTextTokens(message.content as string), 0);
+  const maximumCostMicrousd = estimateCostMicrousd(price, estimatedInputTokens, maxOutputTokens);
+  const summary = await readUsageSummary(env);
+  if (summary.budget?.hardLimit) {
+    if (summary.budget.monthlyTokenLimit && summary.usage.totalTokens + estimatedInputTokens + maxOutputTokens > summary.budget.monthlyTokenLimit) {
+      return error(429, "token_budget_exceeded", "Monthly Token budget would be exceeded.", "budget_error");
+    }
+    if (summary.budget.monthlyCostLimitUsd && maximumCostMicrousd !== null &&
+        summary.usage.estimatedCostUsd + maximumCostMicrousd / 1_000_000 > summary.budget.monthlyCostLimitUsd) {
+      return error(429, "cost_budget_exceeded", "Monthly cost budget would be exceeded.", "budget_error");
+    }
+  }
+
   try {
     const result = await generateText({
       model: getModel(modelId, env),
@@ -163,8 +265,24 @@ export async function handleGateway(request: Request, env: Env, path: string): P
           prompt_tokens: inputTokens,
           completion_tokens: outputTokens,
           total_tokens: totalTokens ?? inputTokens + outputTokens,
+          estimated_cost_usd: microusdToUsd(estimateCostMicrousd(price, inputTokens, outputTokens)),
         }
       : null;
+
+    if (env.DB && usage) {
+      await env.DB.prepare(
+        `INSERT INTO gateway_usage_events
+          (id, request_id, model_id, provider, input_tokens, output_tokens, total_tokens,
+           estimated_cost_microusd, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(request_id) DO NOTHING`,
+      ).bind(
+        crypto.randomUUID(), requestId, modelId, selectedModel.provider,
+        usage.prompt_tokens, usage.completion_tokens, usage.total_tokens,
+        estimateCostMicrousd(price, usage.prompt_tokens, usage.completion_tokens),
+        new Date().toISOString(),
+      ).run();
+    }
 
     return jsonResponse({
       id: `chatcmpl-${requestId}`,
@@ -177,6 +295,11 @@ export async function handleGateway(request: Request, env: Env, path: string): P
         finish_reason: result.finishReason === "content-filter" ? "content_filter" : result.finishReason,
       }],
       usage,
+      estimate: {
+        input_tokens: estimatedInputTokens,
+        max_output_tokens: maxOutputTokens,
+        maximum_cost_usd: microusdToUsd(maximumCostMicrousd),
+      },
     }, { headers });
   } catch {
     return error(502, "upstream_error", "The model provider could not complete the request.", "server_error");

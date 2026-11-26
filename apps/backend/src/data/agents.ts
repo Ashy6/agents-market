@@ -7,7 +7,19 @@ export type AgentConfig = {
   modelId: ModelId | (string & {});
   systemPrompt: string;
   temperature: number;
+  category: string;
 };
+
+export function classifyAgent(name: string, modelId: string, systemPrompt = ""): string {
+  const text = `${name} ${modelId} ${systemPrompt}`.toLowerCase();
+  if (/产品|需求|prd|product/.test(text)) return "产品与规划";
+  if (/代码|开发|前端|后端|测试|工程|code|engineer|debug/.test(text)) return "研发与测试";
+  if (/设计|绘画|视觉|ui|ux|image|seedream/.test(text)) return "设计与创意";
+  if (/数学|逻辑|推理|math|reason/.test(text)) return "分析与推理";
+  if (/写作|语言|翻译|文案|writer|language/.test(text)) return "内容与语言";
+  if (/老师|教学|教育|辅导|teacher|tutor/.test(text)) return "教育与培训";
+  return "通用协作";
+}
 
 const BASE_AGENT_LIST: AgentConfig[] = [...modelList]
   .sort((a, b) => {
@@ -22,6 +34,7 @@ const BASE_AGENT_LIST: AgentConfig[] = [...modelList]
     modelId: m.modelId,
     systemPrompt: m.defaultAgent.systemPrompt,
     temperature: m.defaultAgent.temperature,
+    category: classifyAgent(m.defaultAgent.name, m.modelId, m.defaultAgent.systemPrompt),
   }));
 
 type ScopedAgentConfig = AgentConfig & { organizationId?: string };
@@ -52,6 +65,7 @@ function fromD1Row(row: D1AgentRow): AgentConfig {
     modelId: row.model_id,
     systemPrompt: row.system_prompt,
     temperature: row.temperature,
+    category: classifyAgent(row.name, row.model_id, row.system_prompt),
   };
 }
 
@@ -144,7 +158,7 @@ export async function createAgent(input: {
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
-  const agent: AgentConfig = { id, name, modelId, systemPrompt, temperature };
+  const agent: AgentConfig = { id, name, modelId, systemPrompt, temperature, category: classifyAgent(name, modelId, systemPrompt) };
 
   if (env.DB) {
     const revisionId = crypto.randomUUID();
