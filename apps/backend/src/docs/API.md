@@ -120,6 +120,7 @@
 - `POST /agents/team-plan`：提交 `requirement`；`createMissing=true` 时创建缺失的产品、技术负责人、独立审查、前端、后端和测试 Agent，并返回角色映射、数量和分类。
 - `GET /rooms/{roomId}/members`：读取当前群聊活跃 Agent 及工作流顺序。
 - `PUT /rooms/{roomId}/members`：owner/admin 提交 `agentIds`，原子更新群聊活跃成员及发言顺序，并同步 Durable Object 状态。
+- `GET /rooms/{roomId}/workflow-runs`：读取群聊最近 50 次运行；工作台用它恢复最近未结束的运行并提供历史切换。
 
 组队逻辑在服务端执行，不会为了规划团队而把需求发送给外部模型。
 

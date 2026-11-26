@@ -5,6 +5,7 @@ import WorkflowEditor, { type WorkflowNode } from './WorkflowEditor'
 type Agent = { id: string; name: string; modelId: string; category?: string }
 type Project = { id: string; name: string }
 type Room = { id: string; name: string; socketPath?: string }
+type WorkflowRunSummary = { id: string; name: string; status: string; controlState: 'active' | 'paused' | 'cancelled'; progress: number; createdAt: string }
 type WorkflowGraph = { id: string; name: string; version: number; nodes: WorkflowNode[] }
 type NodeRun = {
   id: string
@@ -121,6 +122,7 @@ export default function Workspace() {
   const [workflowBudgetUsd, setWorkflowBudgetUsd] = useState(10)
   const [workflowBudgetHard, setWorkflowBudgetHard] = useState(true)
   const [workflowRunId, setWorkflowRunId] = useState('')
+  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunSummary[]>([])
   const [requirement, setRequirement] = useState('')
   const [workflowStatus, setWorkflowStatus] = useState('not_started')
   const [workflowControlState, setWorkflowControlState] = useState<'active' | 'paused' | 'cancelled'>('active')
@@ -196,12 +198,29 @@ export default function Workspace() {
 
   useEffect(() => {
     socketRef.current?.close()
+    setWorkflowRunId('')
+    setWorkflowRuns([])
+    setNodeRuns([])
+    setArtifacts([])
+    setExecutionAudit(null)
     setMessages([])
     setTypingAgentId('')
     setChatNotice('')
     setSocketStatus(roomId ? 'connecting' : 'disconnected')
     if (!roomId) return
     let cancelled = false
+    void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/workflow-runs`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error('无法加载工作流历史')
+        return response.json() as Promise<{ items: WorkflowRunSummary[] }>
+      })
+      .then(({ items }) => {
+        if (cancelled) return
+        setWorkflowRuns(items)
+        const resumable = items.find((run) => !['succeeded', 'cancelled'].includes(run.status))
+        if (resumable) setWorkflowRunId(resumable.id)
+      })
+      .catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : '加载工作流历史失败') })
     void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/members`)
       .then(async (response) => {
         if (!response.ok) throw new Error('无法加载群成员')
@@ -302,12 +321,17 @@ export default function Workspace() {
       if (!workflowResponse.ok) return
       const data = await workflowResponse.json() as {
         run: { status: string; controlState: 'active' | 'paused' | 'cancelled'; progress: number }
+        workflow: WorkflowGraph | null
         nodes: NodeRun[]
       }
       setWorkflowStatus(data.run.status)
       setWorkflowControlState(data.run.controlState)
       setWorkflowProgress(data.run.progress)
+      setWorkflowRuns((current) => current.map((run) => run.id === workflowRunId ? {
+        ...run, status: data.run.status, controlState: data.run.controlState, progress: data.run.progress,
+      } : run))
       setNodeRuns(data.nodes)
+      if (data.workflow) setWorkflowNodes(data.workflow.nodes)
       if (artifactResponse.ok) {
         const artifactData = await artifactResponse.json() as { items: Artifact[] }
         setArtifacts(artifactData.items)
@@ -425,6 +449,19 @@ export default function Workspace() {
     setWorkflowRunId(run.id)
     setWorkflowStatus(run.status)
     setWorkflowControlState('active')
+    setWorkflowRuns((current) => [{ id: run.id, name: workflowTemplate?.name || '自定义多 Agent 工作流', status: run.status, controlState: 'active', progress: 0, createdAt: new Date().toISOString() }, ...current])
+  }
+
+  const prepareNewWorkflow = () => {
+    setWorkflowRunId('')
+    setWorkflowStatus('not_started')
+    setWorkflowControlState('active')
+    setWorkflowProgress(0)
+    setNodeRuns([])
+    setArtifacts([])
+    setExecutionAudit(null)
+    setWorkflowBudget(null)
+    if (workflowTemplate) setWorkflowNodes(workflowTemplate.nodes.map((node) => ({ ...node, dependencies: [...node.dependencies], rollbackTargets: [...node.rollbackTargets] })))
   }
 
   const controlWorkflow = async (action: 'pause' | 'resume' | 'cancel') => {
@@ -439,6 +476,11 @@ export default function Workspace() {
     const data = await response.json().catch(() => null) as { error?: string; controlState?: 'active' | 'paused' | 'cancelled' } | null
     if (!response.ok) return setError(data?.error || '工作流控制操作失败')
     setWorkflowControlState(data?.controlState || (action === 'pause' ? 'paused' : action === 'resume' ? 'active' : 'cancelled'))
+    setWorkflowRuns((current) => current.map((run) => run.id === workflowRunId ? {
+      ...run,
+      controlState: data?.controlState || (action === 'pause' ? 'paused' : action === 'resume' ? 'active' : 'cancelled'),
+      status: action === 'cancel' ? 'cancelled' : run.status,
+    } : run))
     if (action === 'cancel') {
       setWorkflowStatus('cancelled')
       setNodeRuns((current) => current.map((node) => ['succeeded', 'cancelled'].includes(node.status) ? node : { ...node, status: 'cancelled', leaseOwner: null, leaseExpiresAt: null }))
@@ -637,6 +679,10 @@ export default function Workspace() {
             <div><div className="am-eyebrow">ORCHESTRATION</div><h2 className="mt-0.5 font-semibold">工作流流水线</h2></div>
             <div className="h-2 min-w-32 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500" style={{ width: `${workflowProgress}%` }} /></div>
             <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold tabular-nums text-white">{workflowProgress}% · {workflowStatus} · {workflowControlState}</span>
+            {workflowRuns.length > 0 && <select aria-label="选择工作流运行" value={workflowRunId} onChange={(event) => event.target.value ? setWorkflowRunId(event.target.value) : prepareNewWorkflow()} className="am-input max-w-56 py-1 text-xs">
+              <option value="">新工作流</option>{workflowRuns.map((run) => <option key={run.id} value={run.id}>{run.name} · {run.status} · {new Date(run.createdAt).toLocaleString()}</option>)}
+            </select>}
+            {workflowRunId && <button onClick={prepareNewWorkflow} className="am-button-secondary px-2.5 py-1 text-xs">新建运行</button>}
             {workflowRunId && !['succeeded', 'cancelled'].includes(workflowStatus) && <div className="flex gap-1.5">
               {workflowControlState === 'active' ? <button onClick={() => void controlWorkflow('pause')} className="am-button-secondary px-2.5 py-1 text-xs">暂停</button> : workflowControlState === 'paused' ? <button onClick={() => void controlWorkflow('resume')} className="am-button-primary px-2.5 py-1 text-xs">继续</button> : null}
               <button onClick={() => void controlWorkflow('cancel')} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100">取消</button>

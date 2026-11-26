@@ -113,6 +113,30 @@ export async function listProjectRoomMembers(
   return response({ items: result.results });
 }
 
+export async function listRoomWorkflowRuns(
+  env: Env,
+  auth: UserAuthContext,
+  roomId: string,
+): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  const access = await getRoomAccess(env.DB, roomId, auth.userId);
+  if (!access || access.organizationId !== auth.organizationId) {
+    return response({ error: "Room not found" }, 404);
+  }
+  const result = await env.DB.prepare(
+    `SELECT wr.id, definition.name, wr.status,
+            COALESCE(wr.control_state, 'active') AS controlState,
+            wr.progress, wr.created_at AS createdAt, wr.updated_at AS updatedAt
+       FROM workflow_runs wr
+       JOIN workflow_revisions revision ON revision.id = wr.workflow_revision_id
+       JOIN workflow_definitions definition ON definition.id = revision.workflow_id
+      WHERE wr.room_id = ?1
+      ORDER BY wr.created_at DESC
+      LIMIT 50`,
+  ).bind(roomId).all();
+  return response({ items: result.results });
+}
+
 export async function createProjectRoom(
   request: Request,
   env: Env,
@@ -521,12 +545,17 @@ export async function getWorkflowRun(
   const run = await env.DB.prepare(
     `SELECT wr.id, wr.status, COALESCE(wr.control_state, 'active') AS controlState,
             wr.progress, wr.room_id AS roomId,
+            revision.graph_json AS graphJson,
             wr.created_at AS createdAt, wr.updated_at AS updatedAt
        FROM workflow_runs wr
+       JOIN workflow_revisions revision ON revision.id = wr.workflow_revision_id
        JOIN project_rooms r ON r.id = wr.room_id
        JOIN projects p ON p.id = r.project_id
       WHERE wr.id = ?1 AND p.organization_id = ?2`,
-  ).bind(runId, auth.organizationId).first();
+  ).bind(runId, auth.organizationId).first<{
+    id: string; status: string; controlState: string; progress: number; roomId: string;
+    graphJson: string; createdAt: string; updatedAt: string;
+  }>();
   if (!run) return response({ error: "Workflow run not found" }, 404);
   const [nodes, events] = await Promise.all([
     env.DB.prepare(
@@ -553,5 +582,8 @@ export async function getWorkflowRun(
          FROM workflow_events WHERE workflow_run_id = ?1 ORDER BY sequence_no DESC LIMIT 100`,
     ).bind(runId).all(),
   ]);
-  return response({ run, nodes: nodes.results, events: events.results });
+  const { graphJson, ...runSummary } = run;
+  let workflow: WorkflowGraph | null = null;
+  try { workflow = JSON.parse(graphJson) as WorkflowGraph; } catch { /* legacy malformed revision */ }
+  return response({ run: runSummary, workflow, nodes: nodes.results, events: events.results });
 }
