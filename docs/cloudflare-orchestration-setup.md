@@ -33,6 +33,7 @@
 
 - `gateway_usage_events` 按请求记录模型、输入/输出 Token 和估算费用，费用使用整数 micro-USD 保存，避免浮点累计误差。
 - `gateway_budgets` 保存月度 Token 与费用预算，并支持软告警和硬拦截。
+- 硬拦截使用 `gateway_budget_reservations` 原子预留请求上界；预留 3 分钟自动过期，避免 Worker 异常导致预算永久占用。
 - 控制台请求前使用输入近似 Token 与最大输出 Token 计算上界；请求后使用提供商返回的实际 Token 重新估算。
 - 模型单价集中在 `src/billing/pricing.ts`，可通过 `MODEL_PRICE_OVERRIDES_JSON` 覆盖。DeepSeek 旧别名和火山方舟自定义 Endpoint 必须按控制台实际模型配置单价。
 - 费用均标记为估算，提供商账单仍是结算真相源。

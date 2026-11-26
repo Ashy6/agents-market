@@ -60,6 +60,58 @@ async function readUsageSummary(env: Env) {
   };
 }
 
+async function reserveBudget(
+  env: Env,
+  requestId: string,
+  tokens: number,
+  costMicrousd: number | null,
+): Promise<"ok" | "token_budget_exceeded" | "cost_budget_exceeded"> {
+  if (!env.DB) return "ok";
+  const summary = await readUsageSummary(env);
+  if (!summary.budget?.hardLimit) return "ok";
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 3 * 60_000).toISOString();
+  const active = await env.DB.prepare(
+    `SELECT COALESCE(SUM(reserved_tokens), 0) AS tokens,
+            COALESCE(SUM(reserved_cost_microusd), 0) AS cost
+       FROM gateway_budget_reservations WHERE expires_at > ?1`,
+  ).bind(now.toISOString()).first<{ tokens: number; cost: number }>();
+  if (summary.budget.monthlyTokenLimit && summary.usage.totalTokens + (active?.tokens ?? 0) + tokens > summary.budget.monthlyTokenLimit) {
+    return "token_budget_exceeded";
+  }
+  if (summary.budget.monthlyCostLimitUsd && costMicrousd !== null &&
+      summary.usage.estimatedCostUsd + ((active?.cost ?? 0) + costMicrousd) / 1_000_000 > summary.budget.monthlyCostLimitUsd) {
+    return "cost_budget_exceeded";
+  }
+  const inserted = await env.DB.prepare(
+    `INSERT INTO gateway_budget_reservations
+      (id, request_id, reserved_tokens, reserved_cost_microusd, created_at, expires_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+      WHERE NOT EXISTS (
+        SELECT 1 FROM gateway_budgets b
+         WHERE b.id = 'default' AND b.hard_limit = 1 AND (
+           (b.monthly_token_limit IS NOT NULL AND
+             (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE created_at >= ?7) +
+             (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?3 > b.monthly_token_limit)
+           OR
+           (?4 IS NOT NULL AND b.monthly_cost_limit_microusd IS NOT NULL AND
+             (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE created_at >= ?7) +
+             (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?4 > b.monthly_cost_limit_microusd)
+         )
+      )`,
+  ).bind(crypto.randomUUID(), requestId, tokens, costMicrousd, now.toISOString(), expiresAt, monthStart()).run();
+  if ((inserted.meta.changes ?? 0) === 1) return "ok";
+  const latest = await readUsageSummary(env);
+  return latest.budget?.monthlyTokenLimit && latest.usage.totalTokens + tokens > latest.budget.monthlyTokenLimit
+    ? "token_budget_exceeded"
+    : "cost_budget_exceeded";
+}
+
+async function releaseBudget(env: Env, requestId: string): Promise<void> {
+  if (!env.DB) return;
+  await env.DB.prepare(`DELETE FROM gateway_budget_reservations WHERE request_id = ?1`).bind(requestId).run();
+}
+
 async function matchesKey(candidate: string, secret: string): Promise<boolean> {
   const encoder = new TextEncoder();
   const [candidateHash, secretHash] = await Promise.all([
@@ -238,15 +290,12 @@ export async function handleGateway(request: Request, env: Env, path: string): P
   const price = getModelPrice(modelId, env);
   const estimatedInputTokens = messages.reduce((total, message) => total + estimateTextTokens(message.content as string), 0);
   const maximumCostMicrousd = estimateCostMicrousd(price, estimatedInputTokens, maxOutputTokens);
-  const summary = await readUsageSummary(env);
-  if (summary.budget?.hardLimit) {
-    if (summary.budget.monthlyTokenLimit && summary.usage.totalTokens + estimatedInputTokens + maxOutputTokens > summary.budget.monthlyTokenLimit) {
-      return error(429, "token_budget_exceeded", "Monthly Token budget would be exceeded.", "budget_error");
-    }
-    if (summary.budget.monthlyCostLimitUsd && maximumCostMicrousd !== null &&
-        summary.usage.estimatedCostUsd + maximumCostMicrousd / 1_000_000 > summary.budget.monthlyCostLimitUsd) {
-      return error(429, "cost_budget_exceeded", "Monthly cost budget would be exceeded.", "budget_error");
-    }
+  const reservation = await reserveBudget(env, requestId, estimatedInputTokens + maxOutputTokens, maximumCostMicrousd);
+  if (reservation === "token_budget_exceeded") {
+    return error(429, reservation, "Monthly Token budget would be exceeded.", "budget_error");
+  }
+  if (reservation === "cost_budget_exceeded") {
+    return error(429, reservation, "Monthly cost budget would be exceeded.", "budget_error");
   }
 
   try {
@@ -284,6 +333,7 @@ export async function handleGateway(request: Request, env: Env, path: string): P
       ).run();
     }
 
+    await releaseBudget(env, requestId);
     return jsonResponse({
       id: `chatcmpl-${requestId}`,
       object: "chat.completion",
@@ -302,6 +352,7 @@ export async function handleGateway(request: Request, env: Env, path: string): P
       },
     }, { headers });
   } catch {
+    await releaseBudget(env, requestId);
     return error(502, "upstream_error", "The model provider could not complete the request.", "server_error");
   }
 }
