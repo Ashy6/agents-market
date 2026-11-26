@@ -37,6 +37,11 @@ bucket_name = "agents-market-artifacts"
 binding = "AGENT_INDEX"
 index_name = "agents-market-agents"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "agents-market"
+database_id = "e1df69e7-b0dc-46cb-a313-024794e4cf1f"
+
 [[env.local.d1_databases]]
 binding = "DB"
 database_name = "agents-market"
