@@ -34,6 +34,8 @@
   - `AUTO_AGENT_EXECUTION`：设为 `enabled` 后，Cron 才会自动领取并执行工作流节点
   - `AUTO_AGENT_ALLOWED_PROVIDERS`：允许数据出境的模型服务商白名单，例如 `openai` 或 `deepseek,volcengine`；空值表示全部拒绝
   - `AUTO_AGENT_MAX_PARALLEL`、`AUTO_AGENT_MAX_ATTEMPTS`、`AUTO_AGENT_MAX_OUTPUT_TOKENS`：并发、失败重试和单节点输出上限
+  - `AUTO_CHAT_EXECUTION`：群聊自动回复开关；`@all` 会按照群成员工作流顺序串行回复
+  - `AUTO_CHAT_HISTORY_LIMIT`、`AUTO_CHAT_MAX_OUTPUT_TOKENS`：单次回复携带的历史消息数和输出上限
 
 - 前端配置：
   - `VITE_BACKEND_CHAT_API`（可选，前端调用地址覆盖；不配则默认 `http://localhost:3300/chat`）
@@ -65,6 +67,8 @@ npm run dev:web
 ## API
 
 自动执行器每分钟扫描一次可执行节点，复用节点租约锁与 `/v1/chat/completions` 的预算、Token 和费用记录。它默认关闭；只有同时设置执行开关和服务商白名单才会向外部模型发送节点上下文。组织 Owner/Admin 还可以调用 `POST /automation/executor/run` 手动触发一轮，`GET /automation/executor` 查看当前非敏感策略。
+
+群聊自动回复也默认关闭。启用后，`@指定 Agent` 只进入该 Agent 的发言队列，`@all` 按群成员的 `workflowOrder` 逐个调用；上一位回复结束后才会释放下一位。新消息不会覆盖正在执行的消息，而是进入 Durable Object 的持久化待处理队列。所有回复会写入 `chat_messages`，刷新页面后可从 `GET /rooms/{roomId}/messages` 恢复。
 
 ### GET /health
 

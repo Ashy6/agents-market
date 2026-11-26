@@ -17,7 +17,19 @@ type NodeRun = {
   assignedAgentId?: string | null
   agentRole?: string | null
 }
-type RoomMessage = { type: string; [key: string]: unknown }
+type ChatMessage = {
+  id: string
+  senderType: 'user' | 'agent' | 'system'
+  senderId: string
+  text: string
+  replyToId?: string | null
+  createdAt: string
+}
+type RoomEvent = { type: string; [key: string]: unknown }
+
+function appendUniqueMessage(current: ChatMessage[], message: ChatMessage): ChatMessage[] {
+  return current.some((item) => item.id === message.id) ? current : [...current, message]
+}
 
 const statusColor: Record<string, string> = {
   succeeded: 'bg-emerald-500 text-white',
@@ -49,7 +61,9 @@ export default function Workspace() {
   const [workflowProgress, setWorkflowProgress] = useState(0)
   const [target, setTarget] = useState('all')
   const [input, setInput] = useState('')
-  const [messages, setMessages] = useState<RoomMessage[]>([])
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [typingAgentId, setTypingAgentId] = useState('')
+  const [chatNotice, setChatNotice] = useState('')
   const [error, setError] = useState('')
   const [teamPlanStatus, setTeamPlanStatus] = useState('')
   const [planningTeam, setPlanningTeam] = useState(false)
@@ -97,9 +111,25 @@ export default function Workspace() {
 
   useEffect(() => {
     socketRef.current?.close()
+    setMessages([])
+    setTypingAgentId('')
+    setChatNotice('')
     setSocketStatus(roomId ? 'connecting' : 'disconnected')
     if (!roomId) return
     let cancelled = false
+    void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/messages`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error('无法加载群聊历史')
+        return response.json() as Promise<{ items: ChatMessage[] }>
+      })
+      .then(({ items }) => {
+        if (!cancelled) setMessages((current) => {
+          const merged = new Map(items.map((message) => [message.id, message]))
+          current.forEach((message) => merged.set(message.id, message))
+          return [...merged.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        })
+      })
+      .catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : '加载群聊历史失败') })
     void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/socket-token`, { method: 'POST' })
       .then(async (response) => {
         if (!response.ok) throw new Error('无法获取群聊连接令牌')
@@ -114,7 +144,40 @@ export default function Workspace() {
         const socket = new WebSocket(socketUrl)
         socket.onopen = () => setSocketStatus('open')
         socket.onmessage = (event) => {
-          try { setMessages((current) => [...current, JSON.parse(event.data) as RoomMessage]) } catch { /* ignore malformed */ }
+          try {
+            const incoming = JSON.parse(event.data) as RoomEvent
+            if (incoming.type === 'room.user-message') {
+              const message = incoming.message as { messageId: string; text: string; senderId?: string; createdAt?: string }
+              setMessages((current) => appendUniqueMessage(current, {
+                id: message.messageId,
+                senderType: 'user',
+                senderId: message.senderId || 'owner',
+                text: message.text,
+                createdAt: message.createdAt || new Date().toISOString(),
+              }))
+            } else if (incoming.type === 'room.agent-message') {
+              const message = incoming.message as { messageId: string; agentId: string; text: string; replyToId: string; createdAt: string }
+              setTypingAgentId('')
+              setChatNotice('')
+              setMessages((current) => appendUniqueMessage(current, {
+                id: message.messageId,
+                senderType: 'agent',
+                senderId: message.agentId,
+                text: message.text,
+                replyToId: message.replyToId,
+                createdAt: message.createdAt,
+              }))
+            } else if (incoming.type === 'room.agent-typing') {
+              setTypingAgentId(String(incoming.agentId || ''))
+              setChatNotice('')
+            } else if (incoming.type === 'room.turn-failed') {
+              setTypingAgentId('')
+              setChatNotice(`${incoming.agentId || 'Agent'} 回复失败：${incoming.error || '未知错误'}`)
+            } else if (incoming.type === 'room.automation-paused') {
+              setTypingAgentId('')
+              setChatNotice(String(incoming.reason || '群聊自动回复尚未启用'))
+            }
+          } catch { /* ignore malformed */ }
         }
         socket.onerror = () => { setSocketStatus('error'); setError('群聊 WebSocket 连接失败') }
         socket.onclose = () => setSocketStatus((current) => current === 'error' ? current : 'disconnected')
@@ -241,6 +304,7 @@ export default function Workspace() {
       text,
       mentions: [target],
     }))
+    setChatNotice('')
     setInput('')
   }
 
@@ -289,8 +353,21 @@ export default function Workspace() {
               </label>)}
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto p-3 space-y-2 text-sm">
-            {messages.map((message, index) => <pre key={index} className="whitespace-pre-wrap rounded bg-slate-50 border p-2">{JSON.stringify(message, null, 2)}</pre>)}
+          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-sm">
+            {messages.length === 0 && <div className="py-10 text-center text-slate-400">在群聊中 @ 一个 Agent 开始协作</div>}
+            {messages.map((message) => {
+              const isOwner = message.senderType === 'user'
+              const agent = agents.find((item) => item.id === message.senderId)
+              return <div key={message.id} className={`flex ${isOwner ? 'justify-end' : 'justify-start'}`}>
+                <div className={`max-w-[85%] rounded-2xl px-3 py-2 ${isOwner ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-slate-100 text-slate-800 rounded-bl-sm border'}`}>
+                  <div className={`mb-1 text-[11px] ${isOwner ? 'text-blue-100' : 'text-slate-500'}`}>{isOwner ? '甲方（你）' : agent?.name || message.senderId}</div>
+                  <div className="whitespace-pre-wrap leading-relaxed">{message.text}</div>
+                  <div className={`mt-1 text-[10px] ${isOwner ? 'text-blue-200' : 'text-slate-400'}`}>{new Date(message.createdAt).toLocaleTimeString()}</div>
+                </div>
+              </div>
+            })}
+            {typingAgentId && <div className="text-xs text-slate-500 animate-pulse">{agents.find((agent) => agent.id === typingAgentId)?.name || typingAgentId} 正在输入…</div>}
+            {chatNotice && <div className="rounded bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">{chatNotice}</div>}
           </div>
           <div className="border-t p-3 flex gap-2">
             <select value={target} onChange={(event) => setTarget(event.target.value)} className="border rounded px-2">

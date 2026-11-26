@@ -57,6 +57,39 @@ export async function listProjectRooms(env: Env, auth: UserAuthContext, projectI
   return response({ items: result.results });
 }
 
+export async function listRoomMessages(
+  env: Env,
+  auth: UserAuthContext,
+  roomId: string,
+): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  const access = await getRoomAccess(env.DB, roomId, auth.userId);
+  if (!access || access.organizationId !== auth.organizationId) {
+    return response({ error: "Room not found" }, 404);
+  }
+  const result = await env.DB.prepare(
+    `SELECT id, sender_type AS senderType, sender_id AS senderId, content_json AS contentJson,
+            reply_to_id AS replyToId, created_at AS createdAt
+       FROM chat_messages WHERE room_id = ?1 ORDER BY created_at DESC LIMIT 100`,
+  ).bind(roomId).all<{
+    id: string;
+    senderType: string;
+    senderId: string;
+    contentJson: string;
+    replyToId: string | null;
+    createdAt: string;
+  }>();
+  const items = [...result.results].reverse().map(({ contentJson, ...row }) => {
+    let text = "";
+    try {
+      const content = JSON.parse(contentJson) as Record<string, unknown>;
+      text = typeof content.text === "string" ? content.text : "";
+    } catch { /* keep empty text for malformed legacy rows */ }
+    return { ...row, text };
+  });
+  return response({ items });
+}
+
 export async function createProjectRoom(
   request: Request,
   env: Env,

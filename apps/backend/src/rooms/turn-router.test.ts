@@ -1,5 +1,11 @@
 import { describe, expect, test } from "@jest/globals";
-import { completeAgentTurn, createAgentTurnPlan, currentTurnAgent } from "./turn-router";
+import {
+  completeAgentTurn,
+  completeQueuedAgentTurn,
+  createAgentTurnPlan,
+  currentTurnAgent,
+  enqueueAgentTurn,
+} from "./turn-router";
 
 const members = [
   { agentId: "backend", workflowOrder: 20, active: true },
@@ -23,5 +29,21 @@ describe("room turn routing", () => {
     expect(() => completeAgentTurn(plan, "backend")).toThrow(/cannot reply now/);
     const next = completeAgentTurn(plan, "frontend");
     expect(currentTurnAgent(next)).toBe("backend");
+  });
+
+  test("queues new user messages without replacing the active @all plan", () => {
+    const first = createAgentTurnPlan({ messageId: "m1", mentions: ["all"], members });
+    const second = createAgentTurnPlan({ messageId: "m2", mentions: ["backend"], members });
+    const queued = enqueueAgentTurn(
+      enqueueAgentTurn({ activeTurnPlan: null, pendingTurnPlans: [] }, first),
+      second,
+    );
+    expect(queued.activeTurnPlan?.messageId).toBe("m1");
+    expect(queued.pendingTurnPlans.map((plan) => plan.messageId)).toEqual(["m2"]);
+    const afterFrontend = completeQueuedAgentTurn(queued, "frontend");
+    expect(afterFrontend.activeTurnPlan?.messageId).toBe("m1");
+    expect(currentTurnAgent(afterFrontend.activeTurnPlan!)).toBe("backend");
+    const afterBackend = completeQueuedAgentTurn(afterFrontend, "backend");
+    expect(afterBackend.activeTurnPlan?.messageId).toBe("m2");
   });
 });

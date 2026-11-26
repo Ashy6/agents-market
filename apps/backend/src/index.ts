@@ -21,6 +21,7 @@ import {
   listReadyNodeExecutions,
 } from "./orchestration/execution-api";
 import { planAgentTeam } from "./orchestration/team-plan";
+import { getRoomChatPolicy } from "./rooms/chat-executor";
 import {
   getAutomaticExecutorPolicy,
   runAutomaticExecutions,
@@ -31,6 +32,7 @@ import {
   createWorkflowRun,
   getWorkflowRun,
   issueAgentExecutionToken,
+  listRoomMessages,
   listProjectRooms,
   listProjects,
   sendWorkflowEvent,
@@ -125,7 +127,10 @@ export default {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return jsonResponse(
-        { policy: getAutomaticExecutorPolicy(env) },
+        {
+          policy: getAutomaticExecutorPolicy(env),
+          chatPolicy: getRoomChatPolicy(env),
+        },
         { status: 200, headers: corsHeaders },
       );
     }
@@ -267,6 +272,13 @@ export default {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return updateProjectRoomMembers(request, env, auth, decodeURIComponent(roomMembersMatch[1]));
+    }
+
+    const roomMessagesMatch = /^\/rooms\/([^/]+)\/messages$/.exec(pathname);
+    if (roomMessagesMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return listRoomMessages(env, auth, decodeURIComponent(roomMessagesMatch[1]));
     }
 
     const workflowEventMatch = /^\/workflow-runs\/([^/]+)\/events$/.exec(pathname);

@@ -10,6 +10,11 @@ export type AgentTurnPlan = {
   completed: string[];
 };
 
+export type AgentTurnQueue = {
+  activeTurnPlan: AgentTurnPlan | null;
+  pendingTurnPlans: AgentTurnPlan[];
+};
+
 export function createAgentTurnPlan(input: {
   messageId: string;
   mentions: string[];
@@ -43,5 +48,21 @@ export function completeAgentTurn(plan: AgentTurnPlan, agentId: string): AgentTu
     ...plan,
     queue: plan.queue.slice(1),
     completed: [...plan.completed, agentId],
+  };
+}
+
+export function enqueueAgentTurn(queue: AgentTurnQueue, plan: AgentTurnPlan): AgentTurnQueue {
+  return queue.activeTurnPlan
+    ? { ...queue, pendingTurnPlans: [...queue.pendingTurnPlans, plan] }
+    : { ...queue, activeTurnPlan: plan };
+}
+
+export function completeQueuedAgentTurn(queue: AgentTurnQueue, agentId: string): AgentTurnQueue {
+  if (!queue.activeTurnPlan) throw new Error("No active Agent turn plan");
+  const next = completeAgentTurn(queue.activeTurnPlan, agentId);
+  if (next.queue.length > 0) return { ...queue, activeTurnPlan: next };
+  return {
+    activeTurnPlan: queue.pendingTurnPlans[0] ?? null,
+    pendingTurnPlans: queue.pendingTurnPlans.slice(1),
   };
 }

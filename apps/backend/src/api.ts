@@ -30,6 +30,9 @@ export type Env = RegistryEnv & AuthEnv & {
   AUTO_AGENT_MAX_PARALLEL?: string;
   AUTO_AGENT_MAX_ATTEMPTS?: string;
   AUTO_AGENT_MAX_OUTPUT_TOKENS?: string;
+  AUTO_CHAT_EXECUTION?: string;
+  AUTO_CHAT_HISTORY_LIMIT?: string;
+  AUTO_CHAT_MAX_OUTPUT_TOKENS?: string;
   /**
    * 允许跨域请求的来源列表。
    * - 空字符串：只允许同源请求
