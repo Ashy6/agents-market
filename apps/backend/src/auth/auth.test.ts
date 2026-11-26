@@ -42,6 +42,29 @@ describe("authentication", () => {
     })).rejects.toMatchObject({ status: 401 });
   });
 
+  test("treats an OIDC user without organization claims as owner of a personal workspace", async () => {
+    const token = await new SignJWT({ name: "MVP Owner", email: "owner@example.com" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuer("https://issuer.example")
+      .setAudience("agents-market")
+      .setSubject("mvp-owner")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(new TextEncoder().encode(secret));
+    const request = new Request("https://api.example/auth/me", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const context = await authenticateUser(request, {
+      AUTH_MODE: "oidc",
+      OIDC_ISSUER: "https://issuer.example",
+      OIDC_AUDIENCE: "agents-market",
+      OIDC_HS256_SECRET: secret,
+    });
+    expect(context.organizationRole).toBe("owner");
+    expect(context.organizationId).toMatch(/^org_/);
+    expect(context.displayName).toBe("MVP Owner");
+  });
+
   test("issues short-lived audience-bound internal tokens", async () => {
     const env = { INTERNAL_TOKEN_SECRET: secret };
     const token = await issueInternalToken(env, {

@@ -1,5 +1,7 @@
 # 身份认证与令牌边界
 
+MVP 的 Auth0 单用户实施步骤见 [auth0-mvp-setup.md](./auth0-mvp-setup.md)。MVP 不提供组织 claim 时，登录用户进入由 `issuer + subject` 派生的个人空间并成为 Owner；这不是关闭认证，Worker 仍会完整验证签名、Issuer、Audience 和过期时间。
+
 ## 用户认证：OIDC Authorization Code + PKCE
 
 前端使用标准 OIDC Discovery、Authorization Code 和 PKCE S256。后端只接受并验证 access token，不接受前端传入的 userId、organizationId 或角色。

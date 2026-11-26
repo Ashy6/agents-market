@@ -9,6 +9,8 @@
 
 - [apps/web](file:///Users/ashy/Documents/code/agents-market/apps/web)：React + Vite 前端（默认 `http://localhost:5173`）
 - [apps/backend](file:///Users/ashy/Documents/code/agents-market/apps/backend)：Cloudflare Workers 后端（本地默认 `http://localhost:3300`）
+- [docs/qa](file:///Users/ashy/Documents/code/agents-market/docs/qa)：项目讨论沉淀的问答知识库
+- [docs/auth0-mvp-setup.md](file:///Users/ashy/Documents/code/agents-market/docs/auth0-mvp-setup.md)：Auth0 单用户 MVP 配置与实施记录
 
 ## 环境变量
 

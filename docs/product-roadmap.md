@@ -24,7 +24,7 @@
 
 ## 阶段二：生产身份认证
 
-状态：等待甲方配合
+状态：代码与配置模板已就绪，等待甲方创建 Auth0 SPA/API 并提供 Issuer、Client ID、Audience
 
 目标：完成 OIDC Authorization Code + PKCE 登录和多租户授权闭环。
 
