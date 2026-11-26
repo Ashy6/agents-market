@@ -20,6 +20,7 @@ import {
   heartbeatNodeExecution,
   listReadyNodeExecutions,
 } from "./orchestration/execution-api";
+import { planAgentTeam } from "./orchestration/team-plan";
 import {
   createProject,
   createProjectRoom,
@@ -29,6 +30,7 @@ import {
   listProjectRooms,
   listProjects,
   sendWorkflowEvent,
+  updateProjectRoomMembers,
 } from "./rooms/api";
 import {
   getCorsHeaders,
@@ -232,6 +234,13 @@ export default {
       return createWorkflowRun(request, env, auth, decodeURIComponent(workflowCreateMatch[1]));
     }
 
+    const roomMembersMatch = /^\/rooms\/([^/]+)\/members$/.exec(pathname);
+    if (roomMembersMatch && request.method === "PUT") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return updateProjectRoomMembers(request, env, auth, decodeURIComponent(roomMembersMatch[1]));
+    }
+
     const workflowEventMatch = /^\/workflow-runs\/([^/]+)\/events$/.exec(pathname);
     if (workflowEventMatch && request.method === "POST") {
       const auth = await requireUser(request, env, corsHeaders);
@@ -323,6 +332,13 @@ export default {
           { status: 500, headers: corsHeaders }
         );
       }
+    }
+
+    // POST /agents/team-plan：按工作流角色规划团队，并可创建缺失的专职 Agent
+    if (pathname === "/agents/team-plan" && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return planAgentTeam(request, env, auth);
     }
 
     // POST /agents/recommend：根据用户需求描述推荐 top-K agents（RAG 语义检索）

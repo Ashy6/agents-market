@@ -42,6 +42,13 @@
 
 除健康检查、模型目录和公开 Agent 列表外，业务接口使用 `Authorization: Bearer <OIDC access token>`。生产环境验证 issuer、audience、签名和过期时间，并从签名 claim 派生用户、组织和角色。
 
+## 主 Agent 组队与群成员
+
+- `POST /agents/team-plan`：提交 `requirement`；`createMissing=true` 时创建缺失的产品、技术负责人、独立审查、前端、后端和测试 Agent，并返回角色映射、数量和分类。
+- `PUT /rooms/{roomId}/members`：owner/admin 提交 `agentIds`，原子更新群聊活跃成员及发言顺序，并同步 Durable Object 状态。
+
+组队逻辑在服务端执行，不会为了规划团队而把需求发送给外部模型。
+
 ## 子 Agent 节点执行
 
 子 Agent 使用 `ProjectRoomAgent` 签发的短期内部令牌，令牌 audience 为 `workflow:{runId}`：

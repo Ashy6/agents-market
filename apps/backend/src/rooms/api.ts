@@ -111,6 +111,44 @@ export async function createProjectRoom(
   }, 201);
 }
 
+export async function updateProjectRoomMembers(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  roomId: string,
+): Promise<Response> {
+  if (!env.DB || !env.ProjectRoomAgent) {
+    return response({ error: "D1 and ProjectRoomAgent bindings are required" }, 503);
+  }
+  const access = await getRoomAccess(env.DB, roomId, auth.userId);
+  if (!access || access.organizationId !== auth.organizationId) return response({ error: "Room not found" }, 404);
+  if (access.role !== "owner" && access.role !== "admin") {
+    return response({ error: "Only room owners or admins can update members" }, 403);
+  }
+  const body = await jsonObject(request);
+  const rawAgentIds = Array.isArray(body?.agentIds) ? body.agentIds : [];
+  const agentIds = [...new Set(rawAgentIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  if (agentIds.length === 0) return response({ error: "At least one agentId is required" }, 400);
+  for (const agentId of agentIds) {
+    if (!await getAgentById(agentId, env, { organizationId: auth.organizationId })) {
+      return response({ error: `Agent not found: ${agentId}` }, 400);
+    }
+  }
+  const now = new Date().toISOString();
+  const members: RoomAgentMember[] = agentIds.map((agentId, workflowOrder) => ({ agentId, workflowOrder, active: true }));
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE room_agent_assignments SET active = 0 WHERE room_id = ?1`).bind(roomId),
+    ...members.map((member) => env.DB!.prepare(
+      `INSERT INTO room_agent_assignments (room_id, agent_id, workflow_order, active, joined_at)
+       VALUES (?1, ?2, ?3, 1, ?4)
+       ON CONFLICT(room_id, agent_id) DO UPDATE SET workflow_order = excluded.workflow_order, active = 1`,
+    ).bind(roomId, member.agentId, member.workflowOrder, now)),
+    env.DB.prepare(`UPDATE project_rooms SET updated_at = ?1 WHERE id = ?2`).bind(now, roomId),
+  ]);
+  await env.ProjectRoomAgent.getByName(roomId).configureMembers(members);
+  return response({ roomId, members });
+}
+
 export async function createWorkflowRun(
   request: Request,
   env: Env,

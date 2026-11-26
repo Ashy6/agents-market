@@ -51,6 +51,8 @@ export default function Workspace() {
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<RoomMessage[]>([])
   const [error, setError] = useState('')
+  const [teamPlanStatus, setTeamPlanStatus] = useState('')
+  const [planningTeam, setPlanningTeam] = useState(false)
   const [socketStatus, setSocketStatus] = useState<'disconnected' | 'connecting' | 'open' | 'error'>('disconnected')
   const socketRef = useRef<WebSocket | null>(null)
 
@@ -164,6 +166,56 @@ export default function Workspace() {
     setRoomName('')
   }
 
+  const syncRoomMembers = async (agentIds = selectedAgents) => {
+    if (!roomId) return true
+    const response = await authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/members`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentIds }),
+    })
+    if (!response.ok) {
+      const data = await response.json().catch(() => null) as { error?: string } | null
+      setError(data?.error || '更新群成员失败')
+      return false
+    }
+    return true
+  }
+
+  const planTeam = async () => {
+    if (!requirement.trim() || planningTeam) return
+    setPlanningTeam(true)
+    setError('')
+    setTeamPlanStatus('')
+    try {
+      const response = await authFetch(`${apiBase}/agents/team-plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requirement: requirement.trim(), createMissing: true }),
+      })
+      const data = await response.json().catch(() => null) as {
+        error?: string
+        agentIds?: string[]
+        roles?: Array<{ agent: Agent; created: boolean }>
+        summary?: { childAgentCount: number; createdCount: number; reusedCount: number }
+      } | null
+      if (!response.ok || !data?.agentIds || !data.roles || !data.summary) {
+        throw new Error(data?.error || '主 Agent 组队失败')
+      }
+      setAgents((current) => {
+        const merged = new Map(current.map((agent) => [agent.id, agent]))
+        data.roles!.forEach(({ agent }) => merged.set(agent.id, agent))
+        return [...merged.values()]
+      })
+      setSelectedAgents(data.agentIds)
+      if (!await syncRoomMembers(data.agentIds)) return
+      setTeamPlanStatus(`已规划 ${data.summary.childAgentCount} 个子 Agent：新建 ${data.summary.createdCount}，复用 ${data.summary.reusedCount}${roomId ? '；已同步到当前群聊' : ''}`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '主 Agent 组队失败')
+    } finally {
+      setPlanningTeam(false)
+    }
+  }
+
   const startWorkflow = async () => {
     const response = await authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/workflow-runs`, {
       method: 'POST',
@@ -219,9 +271,12 @@ export default function Workspace() {
         </select>
         <input value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="新群聊名称" className="border rounded px-2 py-1.5" />
         <button onClick={() => void createNewRoom()} disabled={!projectId || !roomName.trim() || selectedAgents.length === 0} className="bg-blue-600 text-white rounded px-3 py-1.5 disabled:opacity-40">创建群聊</button>
+        <button onClick={() => void syncRoomMembers()} disabled={!roomId || selectedAgents.length === 0} className="border border-blue-300 text-blue-700 rounded px-3 py-1.5 disabled:opacity-40">更新群成员</button>
         <input value={requirement} onChange={(event) => setRequirement(event.target.value)} placeholder="项目基础需求（启动工作流必填）" className="min-w-72 flex-1 border rounded px-2 py-1.5" />
+        <button onClick={() => void planTeam()} disabled={!requirement.trim() || planningTeam} className="bg-violet-600 text-white rounded px-3 py-1.5 disabled:opacity-40">{planningTeam ? '组队中…' : '主 Agent 组队'}</button>
         <button onClick={() => void startWorkflow()} disabled={!roomId || !requirement.trim() || Boolean(workflowRunId)} className="bg-emerald-600 text-white rounded px-3 py-1.5 disabled:opacity-40">启动工作流</button>
       </div>
+      {teamPlanStatus && <div className="bg-violet-50 px-4 py-2 text-sm text-violet-800">{teamPlanStatus}</div>}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[42%_58%] gap-px bg-slate-300">
         <section className="bg-white flex flex-col min-h-0">
           <div className="p-3 border-b">

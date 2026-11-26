@@ -18,7 +18,7 @@ const ROLE_HINTS: Record<string, string[]> = {
   "qa-engineer": ["测试", "质量", "调试", "分析", "qa", "test", "debug"],
 };
 
-function scoreAgent(agent: AssignableAgent, role: string): number {
+export function scoreAgentForRole(agent: AgentConfig, role: string): number {
   const text = `${agent.name} ${agent.category} ${agent.systemPrompt}`.toLowerCase();
   return (ROLE_HINTS[role] ?? [role]).reduce(
     (score, hint) => score + (text.includes(hint.toLowerCase()) ? 10 : 0),
@@ -35,7 +35,7 @@ function selectAgent(
     const leftUnused = usedInParallelGroup.has(left.id) ? 0 : 1;
     const rightUnused = usedInParallelGroup.has(right.id) ? 0 : 1;
     if (leftUnused !== rightUnused) return rightUnused - leftUnused;
-    const scoreDiff = scoreAgent(right, node.agentRole) - scoreAgent(left, node.agentRole);
+    const scoreDiff = scoreAgentForRole(right, node.agentRole) - scoreAgentForRole(left, node.agentRole);
     return scoreDiff || left.workflowOrder - right.workflowOrder || left.id.localeCompare(right.id);
   })[0];
 }
