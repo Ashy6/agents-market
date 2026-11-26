@@ -278,12 +278,12 @@ function App() {
   }
 
   return (
-    <div className="h-screen bg-gray-50 flex flex-col">
+    <div className="am-shell flex h-screen flex-col">
       {/* Header */}
-      <header className="px-4 py-3 border-b bg-white flex items-center gap-3">
+      <header className="am-header z-20 flex min-h-16 items-center gap-3 px-4 sm:px-6">
         {/* Hamburger menu — mobile only */}
         <button
-          className="md:hidden p-1 rounded text-gray-600 hover:bg-gray-100"
+          className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden"
           onClick={() => setIsSidebarOpen(true)}
           aria-label="打开菜单"
         >
@@ -291,21 +291,21 @@ function App() {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
           </svg>
         </button>
-        <h1 className="text-lg font-semibold">AI Chat</h1>
+        <a href="/" className="flex items-center gap-3"><span className="am-brand-mark">AM</span><span className="hidden sm:block"><span className="block text-sm font-bold tracking-tight">Agent Market</span><span className="block text-[10px] font-medium tracking-wide text-slate-500">PERSONAL AI DESK</span></span></a>
         {/* Current agent name — mobile only */}
         {selectedAgent && (
           <span className="md:hidden ml-auto text-sm text-gray-500 truncate max-w-[140px]">
             {selectedAgent.name}
           </span>
         )}
-        <a href="/console" className="ml-auto whitespace-nowrap text-sm font-medium text-teal-800 hover:underline">
+        <a href="/console" className="am-nav-link ml-auto hidden whitespace-nowrap sm:block">
           开发者控制台
         </a>
-        <a href="/workspace" className="whitespace-nowrap text-sm font-medium text-blue-700 hover:underline">
+        <a href="/workspace" className="am-nav-link whitespace-nowrap">
           多智能体工作台
         </a>
         {isOidcConfigured() && (
-          <button type="button" onClick={() => void logout()} className="text-sm text-gray-600 hover:text-gray-900">
+          <button type="button" onClick={() => void logout()} className="am-nav-link">
             退出
           </button>
         )}
@@ -323,15 +323,15 @@ function App() {
         {/* Agent List Sidebar */}
         <aside
           className={`
-            fixed inset-y-0 left-0 z-50 w-80 bg-white border-r flex flex-col
+            fixed inset-y-0 left-0 z-50 w-80 border-r border-slate-200 bg-white/95 shadow-2xl backdrop-blur-xl flex flex-col
             transform transition-transform duration-200
             md:relative md:translate-x-0 md:z-auto md:flex md:flex-shrink-0
             ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}
           `}
         >
-          <div className="p-4 border-b">
+          <div className="border-b border-slate-200 p-4">
             <div className="flex items-center gap-2">
-              <h2 className="font-semibold">可用 Agents</h2>
+              <div><div className="am-eyebrow">AGENT LIBRARY</div><h2 className="mt-1 font-semibold">我的智能体</h2></div>
               {/* Close button — mobile only */}
               <button
                 className="md:hidden ml-auto text-gray-400 hover:text-gray-600 text-xl leading-none"
@@ -342,26 +342,26 @@ function App() {
               </button>
               <button
                 onClick={openCreate}
-                className="ml-auto md:ml-0 text-sm px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+                className="am-button-primary ml-auto px-3 py-1.5 md:ml-0"
               >
                 新建
               </button>
             </div>
           </div>
           {/* 智能推荐区块 */}
-          <div className="p-3 border-b">
+          <div className="border-b border-slate-200 bg-slate-50/70 p-3">
             <div className="flex gap-2">
               <input
                 value={recommendQuery}
                 onChange={(e) => setRecommendQuery(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void handleRecommend()}
                 placeholder="✨ 描述你的需求..."
-                className="flex-1 text-sm px-2 py-1.5 border border-gray-300 rounded-lg focus:outline-none focus:border-blue-500 min-w-0"
+                className="am-input min-w-0 flex-1 py-1.5"
               />
               <button
                 onClick={() => void handleRecommend()}
                 disabled={isRecommending || !recommendQuery.trim()}
-                className="text-sm px-2.5 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 whitespace-nowrap"
+                className="am-button-accent whitespace-nowrap px-2.5 py-1.5"
               >
                 {isRecommending ? '…' : '推荐'}
               </button>
@@ -373,7 +373,7 @@ function App() {
                   <button
                     key={agent.id}
                     onClick={() => handleSelectAgent(agent.id)}
-                    className="w-full text-left px-2.5 py-2 rounded-lg bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors"
+                    className="w-full rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-2 text-left transition-colors hover:bg-blue-100"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium text-blue-900 truncate">{agent.name}</span>
@@ -391,9 +391,9 @@ function App() {
               <button
                 key={agent.id}
                 onClick={() => handleSelectAgent(agent.id)}
-                className={`w-full text-left px-3 py-2 rounded-lg transition-colors ${agent.id === selectedAgentId
-                    ? 'bg-blue-50 border-l-4 border-blue-600'
-                    : 'hover:bg-gray-50'
+                className={`w-full rounded-xl px-3 py-2.5 text-left transition-all ${agent.id === selectedAgentId
+                    ? 'bg-teal-50 text-teal-950 ring-1 ring-teal-200 shadow-sm'
+                    : 'text-slate-700 hover:bg-slate-50'
                   }`}
               >
                 <div className="font-medium text-sm">{agent.name}</div>
@@ -406,7 +406,7 @@ function App() {
         {/* Create Agent Modal */}
         {isCreateOpen && (
           <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden">
+            <div className="am-card max-h-[90vh] w-full max-w-2xl overflow-hidden shadow-2xl">
               <div className="flex items-center justify-between p-4 border-b border-gray-200">
                 <h2 className="text-xl font-semibold">创建 Agent</h2>
                 <button
@@ -531,11 +531,12 @@ function App() {
         {/* Chat Area */}
         <div className="flex-1 flex flex-col min-w-0">
           {/* Messages */}
-          <main className="flex-1 overflow-y-auto p-4">
+          <main className="am-scrollbar flex-1 overflow-y-auto p-4 sm:p-6">
             {messages.length === 0 ? (
               <div className="flex items-center justify-center h-full">
-                <div className="text-center text-gray-500">
-                  <div className="text-lg font-medium mb-2">
+                <div className="am-card max-w-xl p-8 text-center text-slate-500 sm:p-12">
+                  <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-100 to-blue-100 text-xl font-black text-teal-800">AI</div>
+                  <div className="mb-2 text-lg font-semibold text-slate-800">
                     {selectedAgent?.name || '选择一个 Agent 开始对话'}
                   </div>
                   <div className="text-sm">
@@ -552,9 +553,9 @@ function App() {
                       }`}
                   >
                     <div
-                      className={`rounded-lg px-4 py-2 max-w-[90%] md:max-w-[75%] ${message.role === 'user'
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-white border border-gray-200'
+                      className={`max-w-[90%] rounded-2xl px-4 py-3 shadow-sm md:max-w-[75%] ${message.role === 'user'
+                          ? 'rounded-br-sm bg-gradient-to-br from-blue-600 to-blue-700 text-white'
+                          : 'rounded-bl-sm border border-slate-200 bg-white'
                         }`}
                     >
                       <ReactMarkdown>
@@ -582,7 +583,7 @@ function App() {
           </main>
 
           {/* Input Area */}
-          <footer className="border-t bg-white px-3 pt-2 pb-3 md:px-4 md:pb-4">
+          <footer className="border-t border-slate-200 bg-white/90 px-3 pb-3 pt-2 backdrop-blur-xl md:px-6 md:pb-5">
             <div className="flex items-center gap-2 mb-2 text-sm text-gray-600">
               <span className="hidden md:inline">当前 Agent:</span>
               <span className="font-medium truncate max-w-[160px] md:max-w-none">
@@ -598,7 +599,7 @@ function App() {
 
             {isEditorExpanded ? (
               /* ── 展开态：工具栏 + textarea ── */
-              <div className="border border-blue-400 rounded-lg transition-colors">
+              <div className="mx-auto max-w-4xl rounded-2xl border border-teal-400 bg-white shadow-lg shadow-slate-900/5 transition-colors">
                 {/* 工具栏 */}
                 <div className="flex items-center gap-0.5 px-2 py-1 border-b border-gray-200">
                   <ToolbarButton title="粗体 (Ctrl+B)" onClick={() => formatText('**', '**', '粗体文字')}>
@@ -678,7 +679,7 @@ function App() {
             ) : (
               /* ── 收起态：单行 input + 展开图标 ── */
               <form onSubmit={handleSubmit}>
-                <div className="flex items-center gap-2 border border-gray-300 rounded-lg px-3 py-2 focus-within:border-blue-500 transition-colors">
+                <div className="mx-auto flex max-w-4xl items-center gap-2 rounded-2xl border border-slate-300 bg-white px-3 py-2 shadow-lg shadow-slate-900/5 transition focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/10">
                   <input
                     ref={inputRef}
                     value={input}
@@ -710,7 +711,7 @@ function App() {
                     type="submit"
                     aria-label={isLoading ? '正在发送' : '发送'}
                     disabled={isLoading || !input.trim()}
-                    className="shrink-0 px-4 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-sm whitespace-nowrap"
+                    className="am-button-primary shrink-0 whitespace-nowrap px-4 py-1.5"
                   >
                     {isLoading ? '...' : '发送'}
                   </button>

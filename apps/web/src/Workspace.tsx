@@ -423,49 +423,66 @@ export default function Workspace() {
   }
 
   return (
-    <div className="h-screen bg-slate-100 text-slate-900 flex flex-col">
-      <header className="h-16 bg-slate-950 text-white px-5 flex items-center gap-4">
-        <a href="/" className="font-semibold">Agent Market</a>
-        <span className="text-slate-400">多智能体工作台</span>
-        <a href="/console" className="ml-auto text-sm text-cyan-300">开发者控制台</a>
+    <div className="am-shell flex min-h-screen flex-col text-slate-900 lg:h-screen lg:min-h-0">
+      <header className="am-header z-20 flex min-h-16 items-center gap-3 px-4 sm:px-6">
+        <a href="/" className="flex items-center gap-3">
+          <span className="am-brand-mark">AM</span>
+          <span><span className="block text-sm font-bold tracking-tight text-slate-950">Agent Market</span><span className="hidden text-[10px] font-medium tracking-wide text-slate-500 sm:block">MULTI-AGENT OPERATIONS</span></span>
+        </a>
+        <span className="ml-2 hidden h-6 w-px bg-slate-200 sm:block" />
+        <span className="hidden text-sm font-medium text-slate-600 sm:block">协作工作台</span>
+        <nav className="ml-auto flex items-center gap-1">
+          <a href="/" className="am-nav-link hidden sm:block">助手对话</a>
+          <a href="/console" className="am-nav-link">开发者控制台</a>
+        </nav>
       </header>
-      {error && <div className="bg-red-100 text-red-800 px-4 py-2 text-sm">{error}</div>}
-      <div className="p-3 bg-white border-b flex flex-wrap gap-2 items-center">
-        <select value={projectId} onChange={(event) => setProjectId(event.target.value)} className="border rounded px-2 py-1.5">
-          <option value="">选择项目</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </select>
-        <input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="新项目名称" className="border rounded px-2 py-1.5" />
-        <button onClick={() => void createNewProject()} disabled={!projectName.trim()} className="bg-slate-800 text-white rounded px-3 py-1.5 disabled:opacity-40">创建项目</button>
-        <select value={roomId} onChange={(event) => setRoomId(event.target.value)} className="border rounded px-2 py-1.5">
-          <option value="">选择群聊</option>{rooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
-        </select>
-        <input value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="新群聊名称" className="border rounded px-2 py-1.5" />
-        <button onClick={() => void createNewRoom()} disabled={!projectId || !roomName.trim() || selectedAgents.length === 0} className="bg-blue-600 text-white rounded px-3 py-1.5 disabled:opacity-40">创建群聊</button>
-        <button onClick={() => void syncRoomMembers()} disabled={!roomId || selectedAgents.length === 0} className="border border-blue-300 text-blue-700 rounded px-3 py-1.5 disabled:opacity-40">更新群成员</button>
-        <input value={requirement} onChange={(event) => setRequirement(event.target.value)} placeholder="项目基础需求（启动工作流必填）" className="min-w-72 flex-1 border rounded px-2 py-1.5" />
-        <button onClick={() => void planTeam()} disabled={!requirement.trim() || planningTeam} className="bg-violet-600 text-white rounded px-3 py-1.5 disabled:opacity-40">{planningTeam ? '组队中…' : '主 Agent 组队'}</button>
-        <button onClick={() => void startWorkflow()} disabled={!roomId || !requirement.trim() || Boolean(workflowRunId)} className="bg-emerald-600 text-white rounded px-3 py-1.5 disabled:opacity-40">启动工作流</button>
+      {error && <div role="alert" className="mx-3 mt-3 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800 sm:mx-5"><span>{error}</span><button onClick={() => setError('')} className="ml-4 font-bold text-red-500" aria-label="关闭错误">×</button></div>}
+      <div className="border-b border-slate-200/80 bg-white/65 px-3 py-3 backdrop-blur-sm sm:px-5">
+        <div className="mx-auto grid max-w-[1800px] gap-3 xl:grid-cols-[1fr_1fr_1.4fr]">
+          <div className="flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+            <span className="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-semibold text-slate-500 sm:block">项目</span>
+            <select aria-label="选择项目" value={projectId} onChange={(event) => setProjectId(event.target.value)} className="am-input min-w-0 flex-1 py-1.5">
+              <option value="">选择项目</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            </select>
+            <input aria-label="新项目名称" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="新项目名称" className="am-input min-w-0 flex-1 py-1.5" />
+            <button onClick={() => void createNewProject()} disabled={!projectName.trim()} className="am-button-secondary shrink-0 px-3 py-1.5">新建</button>
+          </div>
+          <div className="flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+            <span className="hidden rounded-lg bg-blue-50 px-2 py-1.5 text-xs font-semibold text-blue-600 sm:block">群聊</span>
+            <select aria-label="选择群聊" value={roomId} onChange={(event) => setRoomId(event.target.value)} className="am-input min-w-0 flex-1 py-1.5">
+              <option value="">选择群聊</option>{rooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
+            </select>
+            <input aria-label="新群聊名称" value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="新群聊名称" className="am-input min-w-0 flex-1 py-1.5" />
+            <button onClick={() => void createNewRoom()} disabled={!projectId || !roomName.trim() || selectedAgents.length === 0} className="am-button-accent shrink-0 px-3 py-1.5">创建</button>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border border-teal-100 bg-teal-50/60 p-2 shadow-sm">
+            <input value={requirement} onChange={(event) => setRequirement(event.target.value)} placeholder="告诉主 Agent 你的目标，它会规划团队与流程…" className="am-input min-w-56 flex-1 py-1.5" />
+            <button onClick={() => void syncRoomMembers()} disabled={!roomId || selectedAgents.length === 0} className="am-button-secondary px-3 py-1.5">同步成员</button>
+            <button onClick={() => void planTeam()} disabled={!requirement.trim() || planningTeam} className="am-button bg-violet-600 px-3 py-1.5 text-white hover:bg-violet-700">{planningTeam ? '组队中…' : '智能组队'}</button>
+            <button onClick={() => void startWorkflow()} disabled={!roomId || !requirement.trim() || Boolean(workflowRunId)} className="am-button-primary px-3 py-1.5">启动工作流</button>
+          </div>
+        </div>
       </div>
-      {teamPlanStatus && <div className="bg-violet-50 px-4 py-2 text-sm text-violet-800">{teamPlanStatus}</div>}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[42%_58%] gap-px bg-slate-300">
-        <section className="bg-white flex flex-col min-h-0">
-          <div className="p-3 border-b">
-            <div className="flex items-center justify-between gap-3"><div className="font-medium">群聊成员</div><span className="text-xs text-slate-500">{selectedAgents.length} 个子 Agent · {Object.keys(selectedCategoryCounts).length} 类</span></div>
+      {teamPlanStatus && <div className="border-b border-violet-100 bg-violet-50/90 px-5 py-2 text-sm text-violet-800">✦ {teamPlanStatus}</div>}
+      <div className="grid grid-cols-1 gap-px bg-slate-200/80 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(360px,40%)_minmax(0,60%)]">
+        <section className="flex min-h-[560px] flex-col bg-white/95 lg:min-h-0">
+          <div className="border-b border-slate-200 p-4">
+            <div className="flex items-center justify-between gap-3"><div><div className="am-eyebrow">COLLABORATION ROOM</div><div className="mt-1 font-semibold">群聊与团队</div></div><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">{selectedAgents.length} 位 · {Object.keys(selectedCategoryCounts).length} 类</span></div>
             <div className="mt-2 flex flex-wrap gap-1.5">{Object.entries(selectedCategoryCounts).map(([category, count]) => <span key={category} className="rounded-full bg-slate-100 px-2 py-1 text-[11px] text-slate-600">{category} {count}</span>)}</div>
             <div className="mt-2 flex flex-wrap gap-2">
-              {agents.map((agent) => <label key={agent.id} className="text-xs border rounded-full px-2 py-1">
+              {agents.map((agent) => <label key={agent.id} className={`cursor-pointer rounded-full border px-2.5 py-1.5 text-xs transition ${selectedAgents.includes(agent.id) ? 'border-teal-200 bg-teal-50 text-teal-900' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'}`}>
                 <input type="checkbox" checked={selectedAgents.includes(agent.id)} onChange={() => setSelectedAgents((current) => current.includes(agent.id) ? current.filter((id) => id !== agent.id) : [...current, agent.id])} className="mr-1" />
                 {agent.name}<span className="ml-1 text-slate-400">· {agent.category || '未分类'}</span>
               </label>)}
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-sm">
-            {messages.length === 0 && <div className="py-10 text-center text-slate-400">在群聊中 @ 一个 Agent 开始协作</div>}
+          <div className="am-scrollbar flex-1 space-y-3 overflow-y-auto bg-gradient-to-b from-slate-50/70 to-white p-4 text-sm">
+            {messages.length === 0 && <div className="mx-auto flex max-w-xs flex-col items-center py-14 text-center"><div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-xl text-teal-700">@</div><div className="font-medium text-slate-700">召集团队开始协作</div><div className="mt-1 text-xs leading-5 text-slate-400">选择指定 Agent，或使用 @all 按工作流顺序依次发言。</div></div>}
             {messages.map((message) => {
               const isOwner = message.senderType === 'user'
               const agent = agents.find((item) => item.id === message.senderId)
               return <div key={message.id} className={`flex ${isOwner ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[85%] rounded-2xl px-3 py-2 ${isOwner ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-slate-100 text-slate-800 rounded-bl-sm border'}`}>
+                <div className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-sm ${isOwner ? 'rounded-br-sm bg-gradient-to-br from-blue-600 to-blue-700 text-white' : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'}`}>
                   <div className={`mb-1 text-[11px] ${isOwner ? 'text-blue-100' : 'text-slate-500'}`}>{isOwner ? '甲方（你）' : agent?.name || message.senderId}</div>
                   <div className="whitespace-pre-wrap leading-relaxed">{message.text}</div>
                   <div className={`mt-1 text-[10px] ${isOwner ? 'text-blue-200' : 'text-slate-400'}`}>{new Date(message.createdAt).toLocaleTimeString()}</div>
@@ -475,26 +492,26 @@ export default function Workspace() {
             {typingAgentId && <div className="text-xs text-slate-500 animate-pulse">{agents.find((agent) => agent.id === typingAgentId)?.name || typingAgentId} 正在输入…</div>}
             {chatNotice && <div className="rounded bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">{chatNotice}</div>}
           </div>
-          <div className="border-t p-3 flex gap-2">
-            <select value={target} onChange={(event) => setTarget(event.target.value)} className="border rounded px-2">
+          <div className="flex gap-2 border-t border-slate-200 bg-white p-3">
+            <select aria-label="选择提及对象" value={target} onChange={(event) => setTarget(event.target.value)} className="am-input max-w-36">
               <option value="all">@all</option>{agents.filter((agent) => selectedAgents.includes(agent.id)).map((agent) => <option key={agent.id} value={agent.id}>@{agent.name}</option>)}
             </select>
-            <input value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') sendMessage() }} placeholder="输入消息，仅被 @ 的 Agent 会进入发言队列" className="flex-1 border rounded px-3 py-2" />
-            <button onClick={sendMessage} disabled={socketStatus !== 'open' || !input.trim()} className="bg-blue-600 text-white rounded px-4 disabled:opacity-40">发送</button>
+            <input value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') sendMessage() }} placeholder="输入消息，仅被 @ 的 Agent 会进入发言队列" className="am-input min-w-0 flex-1" />
+            <button onClick={sendMessage} disabled={socketStatus !== 'open' || !input.trim()} className="am-button-accent">发送</button>
           </div>
-          <div className="border-t bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500">群聊连接：{socketStatus}</div>
+          <div className="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500"><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${socketStatus === 'open' ? 'bg-emerald-500' : socketStatus === 'error' ? 'bg-red-500' : 'bg-amber-400'}`} />群聊连接：{socketStatus}</div>
         </section>
-        <section className="bg-slate-50 p-4 overflow-auto">
-          <div className="flex items-center gap-4 mb-4">
-            <h2 className="font-semibold">工作流流水线</h2>
-            <div className="flex-1 h-2 rounded bg-slate-200"><div className="h-2 rounded bg-emerald-500" style={{ width: `${workflowProgress}%` }} /></div>
-            <span className="text-sm tabular-nums">{workflowProgress}% · {workflowStatus}</span>
+        <section className="am-scrollbar min-h-[500px] overflow-auto bg-slate-50/80 p-4 sm:p-5 lg:min-h-0">
+          <div className="am-card sticky top-0 z-10 mb-4 flex items-center gap-4 p-3.5 backdrop-blur">
+            <div><div className="am-eyebrow">ORCHESTRATION</div><h2 className="mt-0.5 font-semibold">工作流流水线</h2></div>
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500" style={{ width: `${workflowProgress}%` }} /></div>
+            <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold tabular-nums text-white">{workflowProgress}% · {workflowStatus}</span>
           </div>
-          {workflowRunId && <div className="mb-4 rounded-xl border bg-white p-3 shadow-sm">
+          {workflowRunId && <div className="am-card mb-4 p-4">
             <div className="flex items-center gap-3">
               <h3 className="font-medium">制品与 Agent 产出</h3>
               <span className="text-xs text-slate-500">{artifacts.length} 项</span>
-              <label className="ml-auto cursor-pointer rounded border border-slate-300 px-3 py-1 text-xs text-slate-700 hover:bg-slate-50">
+              <label className="am-button-secondary ml-auto cursor-pointer px-3 py-1.5 text-xs">
                 上传甲方制品
                 <input type="file" className="hidden" onChange={(event) => {
                   const file = event.target.files?.[0]
@@ -504,13 +521,13 @@ export default function Workspace() {
               </label>
             </div>
             {artifacts.length === 0 ? <div className="mt-2 text-xs text-slate-400">节点完成后，产出会自动出现在这里。</div> : <div className="mt-2 grid gap-2 sm:grid-cols-2">
-              {artifacts.map((artifact) => <button key={artifact.id} onClick={() => void downloadArtifact(artifact)} className="rounded-lg border p-2 text-left hover:border-blue-300 hover:bg-blue-50">
+              {artifacts.map((artifact) => <button key={artifact.id} onClick={() => void downloadArtifact(artifact)} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-left transition hover:-translate-y-0.5 hover:border-blue-300 hover:bg-blue-50 hover:shadow-sm">
                 <div className="truncate text-xs font-medium">{artifact.nodeKey || artifact.artifactType} · v{artifact.version}</div>
                 <div className="mt-1 text-[10px] text-slate-500">{artifact.source === 'node-output' ? 'Agent 节点产出' : 'R2 制品'}{typeof artifact.size === 'number' ? ` · ${(artifact.size / 1024).toFixed(1)} KiB` : ''} · 点击下载</div>
               </button>)}
             </div>}
           </div>}
-          {workflowRunId && executionAudit && <div className="mb-4 rounded-xl border bg-white p-3 shadow-sm">
+          {workflowRunId && executionAudit && <div className="am-card mb-4 p-4">
             <div className="flex flex-wrap items-center gap-3">
               <h3 className="font-medium">Agent 执行审计</h3>
               <span className="text-xs text-slate-500">仅统计当前工作流及启动后的群聊执行</span>
@@ -523,7 +540,7 @@ export default function Workspace() {
               <div className="rounded-lg bg-violet-50 p-2"><div className="text-[10px] text-violet-700">Agent / 模型</div><div className="text-lg font-semibold tabular-nums text-violet-800">{executionAudit.summary.agentCount} / {executionAudit.summary.modelCount}</div></div>
               <div className="rounded-lg bg-cyan-50 p-2"><div className="text-[10px] text-cyan-700">Token / 费用</div><div className="text-sm font-semibold tabular-nums text-cyan-800">{executionAudit.summary.totalTokens.toLocaleString()} / ${executionAudit.summary.estimatedCostUsd.toFixed(4)}</div></div>
             </div>
-            <div className="mt-3 max-h-56 overflow-auto rounded-lg border">
+            <div className="am-scrollbar mt-3 max-h-56 overflow-auto rounded-xl border border-slate-200">
               {executionAudit.items.length === 0 ? <div className="p-3 text-xs text-slate-400">尚无自动执行记录。自动执行保持关闭时，这里不会产生模型调用。</div> : <table className="w-full min-w-[720px] text-left text-xs">
                 <thead className="sticky top-0 bg-slate-50 text-slate-500"><tr><th className="p-2">时间</th><th className="p-2">来源</th><th className="p-2">Agent / 节点</th><th className="p-2">模型</th><th className="p-2">状态</th><th className="p-2">耗时</th><th className="p-2">Token / 费用</th></tr></thead>
                 <tbody>{executionAudit.items.map((attempt) => <tr key={attempt.id} className="border-t align-top">
@@ -539,16 +556,16 @@ export default function Workspace() {
             </div>
             <div className="mt-2 text-[10px] text-slate-400">Token 与费用来自网关实际用量并按执行记录归属；历史未关联记录显示为“未计量”。{executionAudit.summary.averageDurationMs !== null ? ` 平均耗时 ${(executionAudit.summary.averageDurationMs / 1000).toFixed(1)} 秒。` : ''}</div>
           </div>}
-          <div className="space-y-3">
+          <div className="relative space-y-3 before:absolute before:bottom-6 before:left-[1.9rem] before:top-6 before:w-px before:bg-gradient-to-b before:from-teal-300 before:via-slate-300 before:to-transparent">
             {workflowNodes.map((node, index) => {
               const run = runByKey.get(node.key)
               const status = run?.status || 'pending'
               const assignedAgent = agents.find((agent) => agent.id === run?.assignedAgentId)
               let automaticReviewFailed = false
               try { automaticReviewFailed = JSON.parse(run?.errorJson || '{}').code === 'automatic_review_failed' } catch { /* ignore malformed error */ }
-              return <div key={node.key} className="relative rounded-xl border bg-white p-4 shadow-sm">
+              return <div key={node.key} className={`am-card relative p-4 transition hover:-translate-y-0.5 hover:shadow-lg ${status === 'running' || status === 'reviewing' ? 'border-blue-300 ring-4 ring-blue-100/60' : status === 'blocked' || status === 'rejected' || status === 'failed' ? 'border-amber-300' : ''}`}>
                 <div className="flex items-center gap-3">
-                  <span className="w-7 h-7 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs">{index + 1}</span>
+                  <span className="z-[1] flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-xs font-bold text-white shadow-md ring-4 ring-white">{index + 1}</span>
                   <div><div className="font-medium">{node.name}</div><div className="text-xs text-slate-500">{node.kind}{node.parallelGroup ? ` · 并行组 ${node.parallelGroup}` : ''}{run ? ` · 第 ${run.attempt} 次 · v${run.version}` : ''}</div></div>
                   <span className={`ml-auto rounded-full px-2 py-1 text-xs ${statusColor[status] || statusColor.pending}`}>{status} {run ? `${run.progress}%` : ''}</span>
                 </div>

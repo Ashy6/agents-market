@@ -21,9 +21,9 @@ const sampleModels: Model[] = [
 ]
 const initialPrompt = '用三句话解释 API 网关的作用。'
 const sampleAnswer = 'API 网关为应用提供统一的模型调用入口。它校验调用方身份，并将请求转发给对应的模型服务。平台可以根据网关返回的请求 ID 和用量追踪每次调用。'
-const card = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6'
-const field = 'mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20'
-const button = 'rounded-lg bg-teal-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-900 disabled:opacity-50'
+const card = 'am-card p-5 sm:p-6'
+const field = 'am-input mt-2 w-full'
+const button = 'am-button-primary'
 const sampleSummary: UsageSummary = {
   month: new Date().toISOString().slice(0, 7),
   usage: { requests: 7, inputTokens: 6450, outputTokens: 8523, totalTokens: 14973, estimatedCostUsd: 0.0178 },
@@ -192,18 +192,19 @@ export default function DeveloperConsole() {
 
   const usage = result?.completion.usage
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
+    <div className="am-shell min-h-screen text-slate-900">
+      <header className="am-header sticky top-0 z-20">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-4">
-          <span className="font-semibold tracking-tight">Agents Market</span>
-          <a href="/" className="text-sm font-medium text-teal-800 hover:underline">返回助手对话</a>
+          <a href="/" className="flex items-center gap-3"><span className="am-brand-mark">AM</span><span><span className="block text-sm font-bold tracking-tight">Agent Market</span><span className="block text-[10px] font-medium tracking-wide text-slate-500">DEVELOPER PLATFORM</span></span></a>
+          <nav className="flex items-center gap-1"><a href="/" className="am-nav-link hidden sm:block">助手对话</a><a href="/workspace" className="am-nav-link">协作工作台</a></nav>
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-5 py-8 sm:py-12">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">开发者控制台</h1>
-            <p className="mt-2 text-sm text-slate-600">测试模型网关，查看响应和 Token 用量。</p>
+            <div className="am-eyebrow">GATEWAY & BILLING</div>
+            <h1 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">开发者控制台</h1>
+            <p className="mt-2 text-sm text-slate-600">管理模型网关、调用预算和多 Agent 成本，一处掌握每次执行。</p>
           </div>
           <div className="flex rounded-lg border border-slate-200 bg-white p-1" aria-label="调用模式">
             {[true, false].map(mode => (
@@ -215,7 +216,7 @@ export default function DeveloperConsole() {
         </div>
 
         {demo ? (
-          <p className="mb-5 rounded-lg bg-teal-50 px-4 py-3 text-sm text-teal-900">演示模式使用固定示例响应与用量，不发送模型请求。</p>
+          <p className="mb-5 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900">安全演示模式：使用固定示例响应与用量，不发送模型请求，也不会产生费用。</p>
         ) : (
           <form className={`${card} mb-5`} onSubmit={event => { event.preventDefault(); void loadModels() }}>
             <label htmlFor="gateway-key" className="text-sm font-semibold">平台网关访问密钥</label>
@@ -240,9 +241,10 @@ export default function DeveloperConsole() {
             ['预估费用', money(summary.usage.estimatedCostUsd), '按模型目录价格估算'],
             ['子 Agent', subAgentCount.toLocaleString(), `${Object.keys(agentCategories).length} 个可用分类`],
           ].map(([label, value, description]) => (
-            <div key={label} className={card}>
+            <div key={label} className={`${card} relative overflow-hidden transition hover:-translate-y-0.5 hover:shadow-lg`}>
+              <div className="absolute right-0 top-0 h-16 w-16 rounded-bl-full bg-gradient-to-br from-teal-50 to-blue-50" />
               <p className="text-sm font-medium text-slate-500">{label}</p>
-              <p className="mt-3 text-3xl font-bold tracking-tight">{value}</p>
+              <p className="relative mt-3 text-3xl font-bold tracking-tight">{value}</p>
               <p className="mt-3 text-sm text-emerald-800">{description}</p>
             </div>
           ))}
