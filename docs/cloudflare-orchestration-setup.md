@@ -17,6 +17,7 @@
 - 创建工作流时必须提交 `requirement`，最多 20,000 字符；原始需求写入 PRD 节点的不可变执行输入。
 - Workflow 已负责 PRD、两次甲方审批、方案轮询、前后端并行、联调、交付轮询和最终验收，并支持最多 5 次打回。
 - owner/admin 通过 `/rooms/{roomId}/agents/{agentId}/execution-token` 为群内 Agent 签发 120 秒、audience 绑定当前 Workflow 的执行令牌。Agent 先读取 `/internal/workflow-runs/{runId}/node-runs/ready`，再通过 `.../{nodeRunId}/claim` 领取节点，执行中调用 `.../heartbeat` 续租，最后调用 `.../complete` 提交输出。领取、续租和提交都校验节点版本、租约所有者、过期时间及群聊成员身份。
+- 创建 Workflow run 时会把非审批节点固定分配给群内具体 Agent；分配综合角色关键词、Agent 分类和群聊顺序，并尽量让同一并行组使用不同 Agent。执行器只能看到和领取分配给自己的节点。
 - 通用 `/internal/workflow-runs/{runId}/events` 保留给审批轮询等受信内部事件；浏览器用户只能提交甲方审批/驳回，不能伪造 Agent 完成事件。
 - 仓库目前没有默认把需求和上游制品自动发送给第三方模型。启用自动执行器前，必须明确允许的数据分类、模型提供商、脱敏规则、预算和超时；否则 Workflow 会安全地停在 `ready` 状态等待受信执行器。
 

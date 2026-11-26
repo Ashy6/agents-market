@@ -11,6 +11,7 @@ type NodeExecutionRow = {
   inputJson: string;
   roomId: string;
   graphJson: string;
+  assignedAgentId: string | null;
 };
 
 type OutputRow = { nodeKey: string; attempt: number; outputJson: string | null };
@@ -48,10 +49,13 @@ async function loadNodeExecution(
 ): Promise<NodeExecutionRow | null> {
   return db.prepare(
     `SELECT nr.id, nr.node_key AS nodeKey, nr.attempt, nr.status, nr.version,
-            nr.input_json AS inputJson, wr.room_id AS roomId, rev.graph_json AS graphJson
+            nr.input_json AS inputJson, wr.room_id AS roomId, rev.graph_json AS graphJson,
+            assignment.agent_id AS assignedAgentId
        FROM node_runs nr
        JOIN workflow_runs wr ON wr.id = nr.workflow_run_id
        JOIN workflow_revisions rev ON rev.id = wr.workflow_revision_id
+       LEFT JOIN workflow_node_assignments assignment
+         ON assignment.workflow_run_id = nr.workflow_run_id AND assignment.node_key = nr.node_key
       WHERE nr.id = ?1 AND nr.workflow_run_id = ?2
         AND nr.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
           WHERE latest.workflow_run_id = nr.workflow_run_id AND latest.node_key = nr.node_key)`,
@@ -112,6 +116,7 @@ async function executionContext(db: D1Database, runId: string, node: NodeExecuti
     agentRole: definition?.agentRole ?? null,
     input: parseJson(node.inputJson, {}),
     dependencies: Object.fromEntries(dependencies.map((key) => [key, latestOutputs.get(key) ?? null])),
+    assignedAgentId: node.assignedAgentId,
   };
 }
 
@@ -125,7 +130,8 @@ export async function listReadyNodeExecutions(
     `SELECT room_id AS roomId FROM workflow_runs WHERE id = ?1`,
   ).bind(runId).first<{ roomId: string }>();
   if (!run) return response({ error: "Workflow run not found" }, 404);
-  if (!await authorizeAgent(env.DB, subject, run.roomId)) {
+  const agent = await authorizeAgent(env.DB, subject, run.roomId);
+  if (!agent) {
     return response({ error: "Agent is not an active member of this room" }, 403);
   }
   const now = new Date().toISOString();
@@ -133,12 +139,15 @@ export async function listReadyNodeExecutions(
     `SELECT nr.id, nr.node_key AS nodeKey, nr.attempt, nr.status, nr.version,
             nr.progress, nr.lease_expires_at AS leaseExpiresAt
        FROM node_runs nr
+       JOIN workflow_node_assignments assignment
+         ON assignment.workflow_run_id = nr.workflow_run_id AND assignment.node_key = nr.node_key
       WHERE nr.workflow_run_id = ?1
+        AND assignment.agent_id = ?3
         AND nr.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
           WHERE latest.workflow_run_id = nr.workflow_run_id AND latest.node_key = nr.node_key)
         AND (nr.status = 'ready' OR (nr.status = 'running' AND nr.lease_expires_at < ?2))
       ORDER BY nr.created_at ASC`,
-  ).bind(runId, now).all();
+  ).bind(runId, now, agent.agentId).all();
   return response({ items: result.results });
 }
 
@@ -159,6 +168,9 @@ export async function claimNodeExecution(
   if (!node) return response({ error: "Node run not found" }, 404);
   const agent = await authorizeAgent(env.DB, subject, node.roomId);
   if (!agent) return response({ error: "Agent is not an active member of this room" }, 403);
+  if (node.assignedAgentId !== agent.agentId) {
+    return response({ error: "Node is assigned to another Agent" }, 403);
+  }
   const eventType = await completionEventType(env.DB, runId, node.nodeKey);
   if (!eventType) return response({ error: "Node is not ready for execution" }, 409);
   const claimed = await claimNodeRun(env.DB, {
@@ -190,9 +202,11 @@ export async function heartbeatNodeExecution(
   }
   const node = await loadNodeExecution(env.DB, runId, nodeRunId);
   if (!node) return response({ error: "Node run not found" }, 404);
-  if (!await authorizeAgent(env.DB, subject, node.roomId)) {
+  const agent = await authorizeAgent(env.DB, subject, node.roomId);
+  if (!agent) {
     return response({ error: "Agent is not an active member of this room" }, 403);
   }
+  if (node.assignedAgentId !== agent.agentId) return response({ error: "Node is assigned to another Agent" }, 403);
   const lease = await heartbeatNodeRun(env.DB, {
     nodeRunId,
     expectedVersion: Number(expectedVersion),
@@ -222,9 +236,11 @@ export async function completeNodeExecution(
   if (serialized.length > 1_000_000) return response({ error: "Node output is too large" }, 413);
   const node = await loadNodeExecution(env.DB, runId, nodeRunId);
   if (!node) return response({ error: "Node run not found" }, 404);
-  if (!await authorizeAgent(env.DB, subject, node.roomId)) {
+  const agent = await authorizeAgent(env.DB, subject, node.roomId);
+  if (!agent) {
     return response({ error: "Agent is not an active member of this room" }, 403);
   }
+  if (node.assignedAgentId !== agent.agentId) return response({ error: "Node is assigned to another Agent" }, 403);
   const eventType = await completionEventType(env.DB, runId, node.nodeKey);
   if (!eventType) return response({ error: "Node is not waiting for completion" }, 409);
   const nextVersion = await recordNodeRunOutput(env.DB, {

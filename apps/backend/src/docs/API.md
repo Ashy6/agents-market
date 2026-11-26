@@ -53,6 +53,7 @@
 - `POST /internal/workflow-runs/{runId}/node-runs/{nodeRunId}/complete`：提交最新 `expectedVersion` 与 `output`；后端校验租约后保存输出并触发当前 Workflow 完成事件。
 
 版本冲突、租约过期或所有者不匹配统一返回 `409`，执行器必须重新读取状态，不能覆盖其他 Agent 的结果。
+节点会在创建 Workflow run 时写入 `workflow_node_assignments`；执行令牌的 Agent 身份必须与节点负责人一致，否则返回 `403`。
 
 ### CORS
 

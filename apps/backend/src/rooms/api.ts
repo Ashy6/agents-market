@@ -1,6 +1,7 @@
 import type { Env } from "../api";
 import type { UserAuthContext } from "../auth";
 import { getAgentById } from "../data/agents";
+import { assignAgentsToWorkflow, type AssignableAgent } from "../orchestration/assignments";
 import { SOFTWARE_DEVELOPMENT_WORKFLOW } from "../orchestration/software-development";
 import type { RoomAgentMember } from "./turn-router";
 import { getRoomAccess } from "./access";
@@ -131,6 +132,19 @@ export async function createWorkflowRun(
   if (!requirement) return response({ error: "Project requirement is required" }, 400);
   if (requirement.length > 20_000) return response({ error: "Project requirement is too long" }, 413);
 
+  const memberRows = await env.DB.prepare(
+    `SELECT agent_id AS agentId, workflow_order AS workflowOrder
+       FROM room_agent_assignments WHERE room_id = ?1 AND active = 1
+       ORDER BY workflow_order ASC, agent_id ASC`,
+  ).bind(roomId).all<{ agentId: string; workflowOrder: number }>();
+  const resolvedMembers = await Promise.all(memberRows.results.map(async (member) => {
+    const agent = await getAgentById(member.agentId, env, { organizationId: auth.organizationId });
+    return agent ? { ...agent, workflowOrder: member.workflowOrder } : null;
+  }));
+  const assignableAgents = resolvedMembers.filter((agent): agent is AssignableAgent => agent !== null);
+  if (assignableAgents.length === 0) return response({ error: "Room has no active executable Agents" }, 409);
+  const assignments = assignAgentsToWorkflow(SOFTWARE_DEVELOPMENT_WORKFLOW, assignableAgents);
+
   const definitionId = crypto.randomUUID();
   const revisionId = crypto.randomUUID();
   const runId = crypto.randomUUID();
@@ -163,13 +177,18 @@ export async function createWorkflowRun(
         (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at)
        VALUES (?1, ?2, ?3, 'queued', 0, ?4, ?5, ?5)`,
     ).bind(runId, revisionId, roomId, auth.userId, now),
+    ...assignments.map((assignment) => env.DB!.prepare(
+      `INSERT INTO workflow_node_assignments
+        (workflow_run_id, node_key, agent_id, agent_role, assigned_at)
+       VALUES (?1, ?2, ?3, ?4, ?5)`,
+    ).bind(runId, assignment.nodeKey, assignment.agentId, assignment.agentRole, now)),
     ...nodeStatements,
     env.DB.prepare(
       `UPDATE node_runs SET input_json = ?1 WHERE workflow_run_id = ?2 AND node_key = 'prd' AND attempt = 1`,
     ).bind(JSON.stringify({ requirement }), runId),
   ]);
   await env.PROJECT_WORKFLOW.create({ id: runId, params: { workflowRunId: runId } });
-  return response({ id: runId, roomId, status: "queued" }, 202);
+  return response({ id: runId, roomId, status: "queued", assignments }, 202);
 }
 
 export async function issueAgentExecutionToken(
@@ -288,9 +307,13 @@ export async function getWorkflowRun(
       `SELECT id, node_key AS nodeKey, attempt, status, progress, version,
               output_json AS outputJson, error_json AS errorJson,
               lease_owner AS leaseOwner, lease_expires_at AS leaseExpiresAt,
+              assignment.agent_id AS assignedAgentId, assignment.agent_role AS agentRole,
               started_at AS startedAt, completed_at AS completedAt, updated_at AS updatedAt
          FROM node_runs
-        WHERE workflow_run_id = ?1
+         LEFT JOIN workflow_node_assignments assignment
+           ON assignment.workflow_run_id = node_runs.workflow_run_id
+          AND assignment.node_key = node_runs.node_key
+        WHERE node_runs.workflow_run_id = ?1
           AND attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
             WHERE latest.workflow_run_id = node_runs.workflow_run_id
               AND latest.node_key = node_runs.node_key)

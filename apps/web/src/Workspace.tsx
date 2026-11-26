@@ -14,6 +14,8 @@ type NodeRun = {
   version: number
   leaseOwner?: string | null
   leaseExpiresAt?: string | null
+  assignedAgentId?: string | null
+  agentRole?: string | null
 }
 type RoomMessage = { type: string; [key: string]: unknown }
 
@@ -254,12 +256,14 @@ export default function Workspace() {
             {workflowNodes.map((node, index) => {
               const run = runByKey.get(node.key)
               const status = run?.status || 'pending'
+              const assignedAgent = agents.find((agent) => agent.id === run?.assignedAgentId)
               return <div key={node.key} className="relative rounded-xl border bg-white p-4 shadow-sm">
                 <div className="flex items-center gap-3">
                   <span className="w-7 h-7 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs">{index + 1}</span>
                   <div><div className="font-medium">{node.name}</div><div className="text-xs text-slate-500">{node.kind}{node.parallelGroup ? ` · 并行组 ${node.parallelGroup}` : ''}{run ? ` · 第 ${run.attempt} 次 · v${run.version}` : ''}</div></div>
                   <span className={`ml-auto rounded-full px-2 py-1 text-xs ${statusColor[status] || statusColor.pending}`}>{status} {run ? `${run.progress}%` : ''}</span>
                 </div>
+                {run?.assignedAgentId && <div className="mt-2 text-xs text-slate-600">负责人：{assignedAgent?.name || run.assignedAgentId} · {run.agentRole}</div>}
                 {run?.leaseOwner && <div className="mt-2 rounded bg-blue-50 px-2 py-1 text-xs text-blue-800">执行锁：{run.leaseOwner} · 到期 {run.leaseExpiresAt ? new Date(run.leaseExpiresAt).toLocaleTimeString() : '未知'}</div>}
                 {node.kind === 'approval' && status === 'blocked' && <div className="mt-3 flex gap-2 justify-end">
                   <button onClick={() => void decide(node.key, 'rejected')} className="text-sm border border-red-300 text-red-700 rounded px-3 py-1">打回</button>
