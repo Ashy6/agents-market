@@ -163,7 +163,7 @@ async function candidates(env: Env, limit: number, organizationId?: string): Pro
         AND room_assignment.active = 1
        JOIN agents agent ON agent.id = assignment.agent_id AND agent.status = 'active'
        JOIN agent_revisions revision ON revision.id = agent.current_revision_id
-      WHERE wr.status = 'running'
+      WHERE wr.status = 'running' AND COALESCE(wr.control_state, 'active') = 'active'
         AND (?3 IS NULL OR project.organization_id = ?3)
         AND nr.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
           WHERE latest.workflow_run_id = nr.workflow_run_id AND latest.node_key = nr.node_key)
@@ -203,7 +203,7 @@ async function reviewCandidates(env: Env, limit: number, organizationId?: string
             AND json_extract(event.payload_json, '$.nodeKey') = nr.node_key
           ORDER BY event.sequence_no DESC LIMIT 1
        )
-      WHERE wr.status = 'running' AND nr.status = 'reviewing'
+      WHERE wr.status = 'running' AND COALESCE(wr.control_state, 'active') = 'active' AND nr.status = 'reviewing'
         AND (?3 IS NULL OR project.organization_id = ?3)
         AND (nr.lease_expires_at IS NULL OR nr.lease_expires_at < ?1)
         AND nr.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest

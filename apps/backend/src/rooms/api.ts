@@ -94,6 +94,25 @@ export async function listRoomMessages(
   return response({ items });
 }
 
+export async function listProjectRoomMembers(
+  env: Env,
+  auth: UserAuthContext,
+  roomId: string,
+): Promise<Response> {
+  if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
+  const access = await getRoomAccess(env.DB, roomId, auth.userId);
+  if (!access || access.organizationId !== auth.organizationId) {
+    return response({ error: "Room not found" }, 404);
+  }
+  const result = await env.DB.prepare(
+    `SELECT agent_id AS agentId, workflow_order AS workflowOrder
+       FROM room_agent_assignments
+      WHERE room_id = ?1 AND active = 1
+      ORDER BY workflow_order ASC, joined_at ASC`,
+  ).bind(roomId).all<{ agentId: string; workflowOrder: number }>();
+  return response({ items: result.results });
+}
+
 export async function createProjectRoom(
   request: Request,
   env: Env,
@@ -500,7 +519,8 @@ export async function getWorkflowRun(
 ): Promise<Response> {
   if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
   const run = await env.DB.prepare(
-    `SELECT wr.id, wr.status, wr.progress, wr.room_id AS roomId,
+    `SELECT wr.id, wr.status, COALESCE(wr.control_state, 'active') AS controlState,
+            wr.progress, wr.room_id AS roomId,
             wr.created_at AS createdAt, wr.updated_at AS updatedAt
        FROM workflow_runs wr
        JOIN project_rooms r ON r.id = wr.room_id
@@ -510,11 +530,13 @@ export async function getWorkflowRun(
   if (!run) return response({ error: "Workflow run not found" }, 404);
   const [nodes, events] = await Promise.all([
     env.DB.prepare(
-      `SELECT id, node_key AS nodeKey, attempt, status, progress, version,
-              output_json AS outputJson, error_json AS errorJson,
-              lease_owner AS leaseOwner, lease_expires_at AS leaseExpiresAt,
+      `SELECT node_runs.id, node_runs.node_key AS nodeKey, node_runs.attempt,
+              node_runs.status, node_runs.progress, node_runs.version,
+              node_runs.output_json AS outputJson, node_runs.error_json AS errorJson,
+              node_runs.lease_owner AS leaseOwner, node_runs.lease_expires_at AS leaseExpiresAt,
               assignment.agent_id AS assignedAgentId, assignment.agent_role AS agentRole,
-              started_at AS startedAt, completed_at AS completedAt, updated_at AS updatedAt
+              node_runs.started_at AS startedAt, node_runs.completed_at AS completedAt,
+              node_runs.updated_at AS updatedAt
          FROM node_runs
          LEFT JOIN workflow_node_assignments assignment
            ON assignment.workflow_run_id = node_runs.workflow_run_id
@@ -523,7 +545,7 @@ export async function getWorkflowRun(
           AND attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
             WHERE latest.workflow_run_id = node_runs.workflow_run_id
               AND latest.node_key = node_runs.node_key)
-        ORDER BY created_at ASC`,
+        ORDER BY node_runs.created_at ASC`,
     ).bind(runId).all(),
     env.DB.prepare(
       `SELECT sequence_no AS sequenceNo, event_type AS eventType, actor_type AS actorType,

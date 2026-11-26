@@ -92,6 +92,7 @@ const statusColor: Record<string, string> = {
   blocked: 'bg-orange-500 text-white',
   rejected: 'bg-red-500 text-white',
   failed: 'bg-red-700 text-white',
+  cancelled: 'bg-slate-700 text-white',
   pending: 'bg-slate-200 text-slate-600',
 }
 
@@ -122,6 +123,7 @@ export default function Workspace() {
   const [workflowRunId, setWorkflowRunId] = useState('')
   const [requirement, setRequirement] = useState('')
   const [workflowStatus, setWorkflowStatus] = useState('not_started')
+  const [workflowControlState, setWorkflowControlState] = useState<'active' | 'paused' | 'cancelled'>('active')
   const [workflowProgress, setWorkflowProgress] = useState(0)
   const [target, setTarget] = useState('all')
   const [input, setInput] = useState('')
@@ -200,6 +202,15 @@ export default function Workspace() {
     setSocketStatus(roomId ? 'connecting' : 'disconnected')
     if (!roomId) return
     let cancelled = false
+    void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/members`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error('无法加载群成员')
+        return response.json() as Promise<{ items: Array<{ agentId: string }> }>
+      })
+      .then(({ items }) => {
+        if (!cancelled) setSelectedAgents(items.map((member) => member.agentId))
+      })
+      .catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : '加载群成员失败') })
     void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/messages`)
       .then(async (response) => {
         if (!response.ok) throw new Error('无法加载群聊历史')
@@ -290,10 +301,11 @@ export default function Workspace() {
       ])
       if (!workflowResponse.ok) return
       const data = await workflowResponse.json() as {
-        run: { status: string; progress: number }
+        run: { status: string; controlState: 'active' | 'paused' | 'cancelled'; progress: number }
         nodes: NodeRun[]
       }
       setWorkflowStatus(data.run.status)
+      setWorkflowControlState(data.run.controlState)
       setWorkflowProgress(data.run.progress)
       setNodeRuns(data.nodes)
       if (artifactResponse.ok) {
@@ -412,6 +424,47 @@ export default function Workspace() {
     const run = await response.json() as { id: string; status: string }
     setWorkflowRunId(run.id)
     setWorkflowStatus(run.status)
+    setWorkflowControlState('active')
+  }
+
+  const controlWorkflow = async (action: 'pause' | 'resume' | 'cancel') => {
+    if (!workflowRunId) return
+    if (action === 'cancel' && !window.confirm('确定取消当前工作流吗？未完成节点会被终止，此操作不能直接恢复。')) return
+    setError('')
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    })
+    const data = await response.json().catch(() => null) as { error?: string; controlState?: 'active' | 'paused' | 'cancelled' } | null
+    if (!response.ok) return setError(data?.error || '工作流控制操作失败')
+    setWorkflowControlState(data?.controlState || (action === 'pause' ? 'paused' : action === 'resume' ? 'active' : 'cancelled'))
+    if (action === 'cancel') {
+      setWorkflowStatus('cancelled')
+      setNodeRuns((current) => current.map((node) => ['succeeded', 'cancelled'].includes(node.status) ? node : { ...node, status: 'cancelled', leaseOwner: null, leaseExpiresAt: null }))
+    }
+  }
+
+  const retryNode = async (node: NodeRun) => {
+    setError('')
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/node-runs/${node.id}/retry`, { method: 'POST' })
+    const data = await response.json().catch(() => null) as { error?: string; nodeRunId?: string; attempt?: number; status?: string } | null
+    if (!response.ok || !data?.nodeRunId) return setError(data?.error || '重试节点失败')
+    setNodeRuns((current) => current.map((item) => item.nodeKey === node.nodeKey ? {
+      ...item, id: data.nodeRunId!, attempt: data.attempt || item.attempt + 1,
+      status: data.status || 'ready', progress: 0, version: 0, errorJson: null,
+      leaseOwner: null, leaseExpiresAt: null,
+    } : item))
+  }
+
+  const reassignNode = async (nodeKey: string, agentId: string) => {
+    setError('')
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/nodes/${encodeURIComponent(nodeKey)}/assignment`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId }),
+    })
+    const data = await response.json().catch(() => null) as { error?: string } | null
+    if (!response.ok) return setError(data?.error || '改派节点失败')
+    setNodeRuns((current) => current.map((node) => node.nodeKey === nodeKey ? { ...node, assignedAgentId: agentId } : node))
   }
 
   const saveBudget = async (scope: 'project' | 'workflow') => {
@@ -580,10 +633,14 @@ export default function Workspace() {
           <div className="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500"><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${socketStatus === 'open' ? 'bg-emerald-500' : socketStatus === 'error' ? 'bg-red-500' : 'bg-amber-400'}`} />群聊连接：{socketStatus}</div>
         </section>
         <section className="am-scrollbar min-h-[500px] overflow-auto bg-slate-50/80 p-4 sm:p-5 lg:min-h-0">
-          <div className="am-card sticky top-0 z-10 mb-4 flex items-center gap-4 p-3.5 backdrop-blur">
+          <div className="am-card sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-3 p-3.5 backdrop-blur">
             <div><div className="am-eyebrow">ORCHESTRATION</div><h2 className="mt-0.5 font-semibold">工作流流水线</h2></div>
-            <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500" style={{ width: `${workflowProgress}%` }} /></div>
-            <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold tabular-nums text-white">{workflowProgress}% · {workflowStatus}</span>
+            <div className="h-2 min-w-32 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500" style={{ width: `${workflowProgress}%` }} /></div>
+            <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold tabular-nums text-white">{workflowProgress}% · {workflowStatus} · {workflowControlState}</span>
+            {workflowRunId && !['succeeded', 'cancelled'].includes(workflowStatus) && <div className="flex gap-1.5">
+              {workflowControlState === 'active' ? <button onClick={() => void controlWorkflow('pause')} className="am-button-secondary px-2.5 py-1 text-xs">暂停</button> : workflowControlState === 'paused' ? <button onClick={() => void controlWorkflow('resume')} className="am-button-primary px-2.5 py-1 text-xs">继续</button> : null}
+              <button onClick={() => void controlWorkflow('cancel')} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100">取消</button>
+            </div>}
           </div>
           {projectId && <div className="am-card mb-4 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -680,10 +737,18 @@ export default function Workspace() {
                   <span className={`ml-auto rounded-full px-2 py-1 text-xs ${statusColor[status] || statusColor.pending}`}>{status} {run ? `${run.progress}%` : ''}</span>
                 </div>
                 {run?.assignedAgentId && <div className="mt-2 text-xs text-slate-600">负责人：{assignedAgent?.name || run.assignedAgentId} · {run.agentRole}</div>}
+                {run && node.kind !== 'approval' && !['succeeded', 'cancelled'].includes(status) && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <label className="text-slate-500">改派 Agent
+                    <select aria-label={`${node.name} 改派 Agent`} value={run.assignedAgentId || ''} disabled={Boolean(run.leaseOwner && run.leaseExpiresAt && new Date(run.leaseExpiresAt) > new Date()) || workflowControlState === 'cancelled'} onChange={(event) => void reassignNode(node.key, event.target.value)} className="am-input ml-2 py-1 text-xs">
+                      <option value="" disabled>选择 Agent</option>{agents.filter((agent) => selectedAgents.includes(agent.id)).map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                    </select>
+                  </label>
+                  {status === 'failed' && (node.kind === 'task' || node.kind === 'merge') && <button onClick={() => void retryNode(run)} className="rounded-lg bg-amber-600 px-2.5 py-1 text-white">重试节点</button>}
+                </div>}
                 {run?.leaseOwner && <div className="mt-2 rounded bg-blue-50 px-2 py-1 text-xs text-blue-800">执行锁：{run.leaseOwner} · 到期 {run.leaseExpiresAt ? new Date(run.leaseExpiresAt).toLocaleTimeString() : '未知'}</div>}
                 {node.kind === 'approval' && status === 'blocked' && <div className="mt-3 flex gap-2 justify-end">
-                  <button onClick={() => void decide(node.key, 'rejected')} className="text-sm border border-red-300 text-red-700 rounded px-3 py-1">打回</button>
-                  <button onClick={() => void decide(node.key, 'approved')} className="text-sm bg-emerald-600 text-white rounded px-3 py-1">批准</button>
+                  <button disabled={workflowControlState !== 'active'} onClick={() => void decide(node.key, 'rejected')} className="text-sm border border-red-300 text-red-700 rounded px-3 py-1 disabled:opacity-40">打回</button>
+                  <button disabled={workflowControlState !== 'active'} onClick={() => void decide(node.key, 'approved')} className="text-sm bg-emerald-600 text-white rounded px-3 py-1 disabled:opacity-40">批准</button>
                 </div>}
                 {node.kind === 'review' && status === 'blocked' && automaticReviewFailed && run && <div className="mt-3 flex items-center justify-between gap-3 rounded bg-amber-50 p-2 text-xs text-amber-800">
                   <span>自动审查连续失败，已停止重试以保护预算。</span>

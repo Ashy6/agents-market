@@ -32,6 +32,11 @@ import {
   runAutomaticExecutions,
 } from "./orchestration/automatic-executor";
 import { getExecutionAudit } from "./orchestration/execution-audit";
+import {
+  controlWorkflowRun,
+  reassignWorkflowNode,
+  retryFailedNode,
+} from "./orchestration/control-api";
 import { readScopedBudget, updateScopedBudget } from "./billing/scoped-budgets";
 import {
   createProject,
@@ -39,6 +44,7 @@ import {
   createWorkflowRun,
   getWorkflowRun,
   issueAgentExecutionToken,
+  listProjectRoomMembers,
   listRoomMessages,
   listProjectRooms,
   listProjects,
@@ -286,6 +292,11 @@ const worker = {
     }
 
     const roomMembersMatch = /^\/rooms\/([^/]+)\/members$/.exec(pathname);
+    if (roomMembersMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return listProjectRoomMembers(env, auth, decodeURIComponent(roomMembersMatch[1]));
+    }
     if (roomMembersMatch && request.method === "PUT") {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
@@ -311,6 +322,31 @@ const worker = {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return getWorkflowRun(env, auth, decodeURIComponent(workflowGetMatch[1]));
+    }
+
+    const workflowControlMatch = /^\/workflow-runs\/([^/]+)\/control$/.exec(pathname);
+    if (workflowControlMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return controlWorkflowRun(request, env, auth, decodeURIComponent(workflowControlMatch[1]));
+    }
+
+    const nodeRetryMatch = /^\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/retry$/.exec(pathname);
+    if (nodeRetryMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return retryFailedNode(
+        env, auth, decodeURIComponent(nodeRetryMatch[1]), decodeURIComponent(nodeRetryMatch[2]),
+      );
+    }
+
+    const nodeAssignmentMatch = /^\/workflow-runs\/([^/]+)\/nodes\/([^/]+)\/assignment$/.exec(pathname);
+    if (nodeAssignmentMatch && request.method === "PUT") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return reassignWorkflowNode(
+        request, env, auth, decodeURIComponent(nodeAssignmentMatch[1]), decodeURIComponent(nodeAssignmentMatch[2]),
+      );
     }
 
     const workflowBudgetMatch = /^\/workflow-runs\/([^/]+)\/budget$/.exec(pathname);

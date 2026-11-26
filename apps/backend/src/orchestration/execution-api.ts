@@ -12,6 +12,7 @@ type NodeExecutionRow = {
   roomId: string;
   graphJson: string;
   assignedAgentId: string | null;
+  controlState: string;
 };
 
 type OutputRow = { nodeKey: string; attempt: number; outputJson: string | null };
@@ -50,7 +51,8 @@ async function loadNodeExecution(
   return db.prepare(
     `SELECT nr.id, nr.node_key AS nodeKey, nr.attempt, nr.status, nr.version,
             nr.input_json AS inputJson, wr.room_id AS roomId, rev.graph_json AS graphJson,
-            assignment.agent_id AS assignedAgentId
+            assignment.agent_id AS assignedAgentId,
+            COALESCE(wr.control_state, 'active') AS controlState
        FROM node_runs nr
        JOIN workflow_runs wr ON wr.id = nr.workflow_run_id
        JOIN workflow_revisions rev ON rev.id = wr.workflow_revision_id
@@ -127,9 +129,11 @@ export async function listReadyNodeExecutions(
 ): Promise<Response> {
   if (!env.DB) return response({ error: "D1 binding DB is required" }, 503);
   const run = await env.DB.prepare(
-    `SELECT room_id AS roomId FROM workflow_runs WHERE id = ?1`,
-  ).bind(runId).first<{ roomId: string }>();
+    `SELECT room_id AS roomId, COALESCE(control_state, 'active') AS controlState
+       FROM workflow_runs WHERE id = ?1`,
+  ).bind(runId).first<{ roomId: string; controlState: string }>();
   if (!run) return response({ error: "Workflow run not found" }, 404);
+  if (run.controlState !== "active") return response({ error: "Workflow is paused or cancelled" }, 409);
   const agent = await authorizeAgent(env.DB, subject, run.roomId);
   if (!agent) {
     return response({ error: "Agent is not an active member of this room" }, 403);
@@ -166,6 +170,7 @@ export async function claimNodeExecution(
   }
   const node = await loadNodeExecution(env.DB, runId, nodeRunId);
   if (!node) return response({ error: "Node run not found" }, 404);
+  if (node.controlState !== "active") return response({ error: "Workflow is paused or cancelled" }, 409);
   const agent = await authorizeAgent(env.DB, subject, node.roomId);
   if (!agent) return response({ error: "Agent is not an active member of this room" }, 403);
   if (node.assignedAgentId !== agent.agentId) {

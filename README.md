@@ -86,6 +86,8 @@ npm run dev:web
 
 Worker 在统一响应出口附加 CORS 头，业务模块不需要分别维护跨域逻辑；WebSocket 升级响应保持原样。允许来源仍由 `CORS_ORIGIN` 白名单控制。
 
+工作台支持暂停、继续和取消运行；暂停状态会同时作用于 Cloudflare Workflow 和 D1 调度门禁。失败的普通任务可生成新 attempt 重试，无有效租约的节点可以改派给群内其他活跃 Agent，所有控制操作均进入事件审计。
+
 ### GET /health
 
 用于探活。

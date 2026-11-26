@@ -75,6 +75,18 @@
 
 节点类型为 `task | approval | review | merge`。没有相互依赖且处于同一拓扑层的节点会并行执行；下一层必须等待全部依赖成功。审批或审查节点至少要配置一个上游打回目标，多个目标中默认选择拓扑上最近的节点返工。当前 MVP 最多 30 个节点，不支持环路和条件分支。
 
+## 工作流运行控制与恢复
+
+以下接口仅组织 Owner/Admin 可操作，全部校验组织归属并写入工作流事件：
+
+- `POST /workflow-runs/{runId}/control`，请求 `{ "action": "pause|resume|cancel" }`。
+- `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/retry`：为失败的 task/merge 创建新 attempt。
+- `PUT /workflow-runs/{runId}/nodes/{nodeKey}/assignment`，请求 `{ "agentId": "..." }`。
+
+暂停会调用 Cloudflare Workflow `pause()`，同时令自动执行器和 Agent 领取接口停止分配新节点；已有执行锁按照现有租约完成或过期。继续调用 `resume()` 并恢复领取。取消调用 `terminate()`，将未完成节点标记为 `cancelled` 并清理租约。
+
+改派仅允许目标群聊中的活跃 Agent，节点存在未过期租约时返回 `409`，避免负责人变化后旧 Agent 仍提交结果。运行详情的 `run.controlState` 为 `active | paused | cancelled`。
+
 ## 统一约定
 
 ### Base URL
@@ -106,6 +118,7 @@
 ## 主 Agent 组队与群成员
 
 - `POST /agents/team-plan`：提交 `requirement`；`createMissing=true` 时创建缺失的产品、技术负责人、独立审查、前端、后端和测试 Agent，并返回角色映射、数量和分类。
+- `GET /rooms/{roomId}/members`：读取当前群聊活跃 Agent 及工作流顺序。
 - `PUT /rooms/{roomId}/members`：owner/admin 提交 `agentIds`，原子更新群聊活跃成员及发言顺序，并同步 Durable Object 状态。
 
 组队逻辑在服务端执行，不会为了规划团队而把需求发送给外部模型。
