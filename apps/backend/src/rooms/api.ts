@@ -303,9 +303,28 @@ export async function sendWorkflowEvent(
     if (type.startsWith("node.completed:")) {
       return response({ error: "Node completion must use the lease-protected execution endpoint" }, 403);
     }
-    if (!/^review\.result:[^:]+:\d+$/.test(type)) {
+    const reviewMatch = /^review\.result:([^:]+):(\d+)$/.exec(type);
+    if (!reviewMatch) {
       return response({ error: "Unsupported internal Workflow event" }, 403);
     }
+    const identity = /^agent:([^:]+):room:(.+)$/.exec(actor.subject);
+    if (!identity) return response({ error: "Internal subject is not a room Agent" }, 403);
+    const assignment = await env.DB.prepare(
+      `SELECT assignment.agent_id AS agentId, wr.room_id AS roomId, nr.status
+         FROM workflow_node_assignments assignment
+         JOIN workflow_runs wr ON wr.id = assignment.workflow_run_id
+         JOIN node_runs nr ON nr.workflow_run_id = assignment.workflow_run_id
+          AND nr.node_key = assignment.node_key
+         JOIN room_agent_assignments room_agent ON room_agent.room_id = wr.room_id
+          AND room_agent.agent_id = assignment.agent_id AND room_agent.active = 1
+        WHERE assignment.workflow_run_id = ?1 AND assignment.node_key = ?2
+          AND nr.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
+            WHERE latest.workflow_run_id = nr.workflow_run_id AND latest.node_key = nr.node_key)`,
+    ).bind(runId, reviewMatch[1]).first<{ agentId: string; roomId: string; status: string }>();
+    if (!assignment || assignment.agentId !== identity[1] || assignment.roomId !== identity[2]) {
+      return response({ error: "Review is assigned to another Agent" }, 403);
+    }
+    if (assignment.status !== "reviewing") return response({ error: "Review node is not awaiting a result" }, 409);
     const decision = payload && typeof payload === "object"
       ? (payload as Record<string, unknown>).decision
       : undefined;
