@@ -302,28 +302,32 @@ export async function handleAgentRecommend(
     value: query,
   });
 
+  type StoreItem = {
+    embedding: number[];
+    metadata: Record<string, string>;
+  };
+  const localStore = agentsVectorStore as { items: StoreItem[] };
+  const scoreLocalStore = () => localStore.items.map((item) => ({
+    metadata: item.metadata,
+    score: cosineSim(queryEmbedding, item.embedding),
+  }));
+
   let scored: Array<{ metadata: Record<string, string>; score: number }>;
   if (env.AGENT_INDEX) {
     const result = await env.AGENT_INDEX.query(queryEmbedding, {
       topK: Math.min(50, topK * 4),
       returnMetadata: "all",
     });
-    scored = result.matches.map((match) => ({
-      metadata: Object.fromEntries(
-        Object.entries(match.metadata ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-      ),
-      score: match.score,
-    }));
+    scored = result.matches.length > 0
+      ? result.matches.map((match) => ({
+          metadata: Object.fromEntries(
+            Object.entries(match.metadata ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+          ),
+          score: match.score,
+        }))
+      : scoreLocalStore();
   } else {
-    type StoreItem = {
-      embedding: number[];
-      metadata: Record<string, string>;
-    };
-    const store = agentsVectorStore as { items: StoreItem[] };
-    scored = store.items.map((item) => ({
-      metadata: item.metadata,
-      score: cosineSim(queryEmbedding, item.embedding),
-    }));
+    scored = scoreLocalStore();
   }
 
   const seen = new Set<string>();
