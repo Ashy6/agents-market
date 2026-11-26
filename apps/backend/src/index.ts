@@ -32,6 +32,7 @@ import {
   runAutomaticExecutions,
 } from "./orchestration/automatic-executor";
 import { getExecutionAudit } from "./orchestration/execution-audit";
+import { readScopedBudget, updateScopedBudget } from "./billing/scoped-budgets";
 import {
   createProject,
   createProjectRoom,
@@ -250,6 +251,16 @@ export default {
       return listProjects(env, auth);
     }
 
+    const projectBudgetMatch = /^\/projects\/([^/]+)\/budget$/.exec(pathname);
+    if (projectBudgetMatch && (request.method === "GET" || request.method === "PUT")) {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      const projectId = decodeURIComponent(projectBudgetMatch[1]);
+      return request.method === "GET"
+        ? readScopedBudget(env, auth, "project", projectId)
+        : updateScopedBudget(request, env, auth, "project", projectId);
+    }
+
     const roomCreateMatch = /^\/projects\/([^/]+)\/rooms$/.exec(pathname);
     if (roomCreateMatch && request.method === "POST") {
       const auth = await requireUser(request, env, corsHeaders);
@@ -300,6 +311,16 @@ export default {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return getWorkflowRun(env, auth, decodeURIComponent(workflowGetMatch[1]));
+    }
+
+    const workflowBudgetMatch = /^\/workflow-runs\/([^/]+)\/budget$/.exec(pathname);
+    if (workflowBudgetMatch && (request.method === "GET" || request.method === "PUT")) {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      const runId = decodeURIComponent(workflowBudgetMatch[1]);
+      return request.method === "GET"
+        ? readScopedBudget(env, auth, "workflow", runId)
+        : updateScopedBudget(request, env, auth, "workflow", runId);
     }
 
     const workflowAuditMatch = /^\/workflow-runs\/([^/]+)\/execution-audit$/.exec(pathname);

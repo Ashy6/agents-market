@@ -131,3 +131,9 @@ OIDC_HS256_SECRET
 ## 当前阻塞
 
 代码、配置模板和测试已准备好。生产激活仍需要甲方在 Auth0 创建租户、SPA 与 API，并提供 Issuer、Client ID 和 Audience，随后重新构建 Pages、部署 Worker并完成一次真实登录验证。
+
+## 本地静态身份模式
+
+本地 MVP 不需要伪造 Auth0。前端使用 `VITE_AUTH_MODE=local`，后端 `wrangler dev --env local` 使用 `AUTH_MODE=disabled`，二者共同提供固定的 `user_local / org_local / owner` 身份。
+
+Issuer、Client ID 和 Audience 的静态示例只能验证配置格式，无法完成 OIDC Discovery、授权码交换和签名验证，因此不能把它们当成生产 OIDC 已完成。生产构建默认要求 `oidc`；缺少 Auth0 参数时会显示配置错误，不会静默降级为匿名 Owner。

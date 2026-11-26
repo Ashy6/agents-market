@@ -202,6 +202,23 @@ export async function createWorkflowRun(
   const requirement = typeof body?.requirement === "string" ? body.requirement.trim() : "";
   if (!requirement) return response({ error: "Project requirement is required" }, 400);
   if (requirement.length > 20_000) return response({ error: "Project requirement is too long" }, 413);
+  const tokenBudget = body?.tokenBudget;
+  const costBudgetUsd = body?.costBudgetUsd;
+  const hardBudgetLimit = body?.hardBudgetLimit ?? true;
+  const budgetWarningPercent = body?.budgetWarningPercent ?? 80;
+  const hasBudget = tokenBudget !== undefined || costBudgetUsd !== undefined;
+  if (hasBudget && (!Number.isInteger(tokenBudget) || Number(tokenBudget) < 1 || Number(tokenBudget) > 1_000_000_000)) {
+    return response({ error: "tokenBudget must be an integer from 1 to 1,000,000,000" }, 400);
+  }
+  if (hasBudget && (typeof costBudgetUsd !== "number" || !Number.isFinite(costBudgetUsd) || costBudgetUsd <= 0)) {
+    return response({ error: "costBudgetUsd must be greater than 0" }, 400);
+  }
+  if (hasBudget && typeof hardBudgetLimit !== "boolean") {
+    return response({ error: "hardBudgetLimit must be boolean" }, 400);
+  }
+  if (hasBudget && (!Number.isInteger(budgetWarningPercent) || Number(budgetWarningPercent) < 1 || Number(budgetWarningPercent) > 100)) {
+    return response({ error: "budgetWarningPercent must be an integer from 1 to 100" }, 400);
+  }
 
   const memberRows = await env.DB.prepare(
     `SELECT agent_id AS agentId, workflow_order AS workflowOrder
@@ -257,9 +274,24 @@ export async function createWorkflowRun(
     env.DB.prepare(
       `UPDATE node_runs SET input_json = ?1 WHERE workflow_run_id = ?2 AND node_key = 'prd' AND attempt = 1`,
     ).bind(JSON.stringify({ requirement }), runId),
+    ...(hasBudget ? [env.DB.prepare(
+      `INSERT INTO scoped_budgets
+        (id, scope_type, scope_id, token_limit, cost_limit_microusd, hard_limit,
+         warning_percent, updated_by, updated_at)
+       VALUES (?1, 'workflow', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+    ).bind(
+      crypto.randomUUID(), runId, tokenBudget, Math.round(Number(costBudgetUsd) * 1_000_000),
+      hardBudgetLimit ? 1 : 0, budgetWarningPercent, auth.userId, now,
+    )] : []),
   ]);
   await env.PROJECT_WORKFLOW.create({ id: runId, params: { workflowRunId: runId } });
-  return response({ id: runId, roomId, status: "queued", assignments }, 202);
+  return response({
+    id: runId,
+    roomId,
+    status: "queued",
+    assignments,
+    budget: hasBudget ? { tokenLimit: tokenBudget, costLimitUsd: costBudgetUsd, hardLimit: hardBudgetLimit, warningPercent: budgetWarningPercent } : null,
+  }, 202);
 }
 
 export async function issueAgentExecutionToken(

@@ -41,6 +41,8 @@
 
 - 前端配置：
   - `VITE_BACKEND_CHAT_API`（可选，前端调用地址覆盖；不配则默认 `http://localhost:3300/chat`）
+  - `VITE_AUTH_MODE=local`：仅本地静态测试，前端直接使用固定 Owner；生产构建默认使用 `oidc`，不会自动降级
+  - `VITE_OIDC_ISSUER`、`VITE_OIDC_CLIENT_ID`、`VITE_OIDC_AUDIENCE`：生产 OIDC 的身份提供商、SPA 应用和 API 标识
 
 ## 启动
 
@@ -77,6 +79,8 @@ npm run dev:web
 工作台的“制品与 Agent 产出”区域会聚合两类内容：节点 `output_json` 生成的可下载 JSON 产出，以及甲方上传到 R2 的文件制品。`GET /workflow-runs/{runId}/artifacts` 返回统一清单；节点产出由租户鉴权接口下载，R2 制品保持私有且最大 10 MiB。
 
 工作流节点状态和进度由 `ProjectWorkflow` 写入 D1 后，通过房间 Durable Object 的 WebSocket 实时推送给工作台；前端保留 15 秒低频轮询作为断线恢复兜底。
+
+工作台支持项目与工作流两级 Token/费用预算。Owner/Admin 可以配置软提示阈值和硬限制；模型网关会把并行调用的最大 Token 与预计费用原子预留，完成后再以真实用量结算，避免并发超支。详细接口见 [apps/backend/src/docs/API.md](file:///Users/ashy/Documents/code/agents-market/apps/backend/src/docs/API.md)。
 
 ### GET /health
 

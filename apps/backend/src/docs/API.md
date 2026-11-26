@@ -14,6 +14,30 @@
 
 费用是依据目录价计算的估算值，不替代模型提供商最终账单。单价可通过 `MODEL_PRICE_OVERRIDES_JSON` 覆盖。
 
+## 项目与工作流预算
+
+以下接口使用用户的 OIDC access token；仅组织 Owner/Admin 可以修改，同组织成员可以读取：
+
+- `GET /projects/{projectId}/budget`
+- `PUT /projects/{projectId}/budget`
+- `GET /workflow-runs/{workflowRunId}/budget`
+- `PUT /workflow-runs/{workflowRunId}/budget`
+
+更新请求示例：
+
+```json
+{
+  "tokenLimit": 100000,
+  "costLimitUsd": 10,
+  "hardLimit": true,
+  "warningPercent": 80
+}
+```
+
+读取结果包含已结算的 `usage`、当前并发请求的 `reservedTokens / reservedCostUsd` 以及 `utilization`。硬限制在模型请求发出前通过单条条件写入原子预留，避免多个并行 Agent 同时读到相同余额后共同超支；请求结束或预留过期后按真实用量结算。
+
+创建工作流时也可在 `POST /rooms/{roomId}/workflow-runs` 中传入 `tokenBudget`、`costBudgetUsd`、`hardBudgetLimit`、`budgetWarningPercent`。项目预算统计项目群聊和项目下工作流的用量；工作流预算只统计带该 `workflowRunId` 的调用。当前项目/工作流预算按累计总量计算，不自动按月清零。
+
 ## 统一约定
 
 ### Base URL

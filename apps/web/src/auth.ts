@@ -13,6 +13,11 @@ const issuer = (import.meta.env.VITE_OIDC_ISSUER || '').replace(/\/$/, '')
 const clientId = import.meta.env.VITE_OIDC_CLIENT_ID || ''
 const audience = import.meta.env.VITE_OIDC_AUDIENCE || ''
 const scope = import.meta.env.VITE_OIDC_SCOPE || 'openid profile email'
+const authMode = import.meta.env.VITE_AUTH_MODE || (import.meta.env.DEV ? 'local' : 'oidc')
+
+export function isLocalAuthMode(): boolean {
+  return authMode === 'local'
+}
 
 export function isOidcConfigured(): boolean {
   return Boolean(issuer && clientId)

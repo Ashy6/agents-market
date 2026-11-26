@@ -18,12 +18,36 @@ const COMPLETION_FIELDS = new Set([
 
 export type GatewayExecutionContext = {
   source: "workflow" | "review" | "chat";
+  projectId?: string;
   workflowRunId?: string;
   nodeRunId?: string;
   roomId?: string;
   agentId?: string;
   executionAttemptId?: string;
 };
+
+async function resolveExecutionContext(
+  env: Env,
+  context?: GatewayExecutionContext,
+): Promise<GatewayExecutionContext | undefined> {
+  if (!env.DB || !context || context.projectId) return context;
+  if (context.workflowRunId) {
+    const row = await env.DB.prepare(
+      `SELECT project.id AS projectId FROM workflow_runs wr
+       JOIN project_rooms room ON room.id = wr.room_id
+       JOIN projects project ON project.id = room.project_id
+       WHERE wr.id = ?1`,
+    ).bind(context.workflowRunId).first<{ projectId: string }>();
+    return { ...context, projectId: row?.projectId };
+  }
+  if (context.roomId) {
+    const row = await env.DB.prepare(
+      `SELECT project_id AS projectId FROM project_rooms WHERE id = ?1`,
+    ).bind(context.roomId).first<{ projectId: string }>();
+    return { ...context, projectId: row?.projectId };
+  }
+  return context;
+}
 
 function monthStart(): string {
   const now = new Date();
@@ -74,28 +98,16 @@ async function reserveBudget(
   requestId: string,
   tokens: number,
   costMicrousd: number | null,
+  context?: GatewayExecutionContext,
 ): Promise<"ok" | "token_budget_exceeded" | "cost_budget_exceeded"> {
   if (!env.DB) return "ok";
-  const summary = await readUsageSummary(env);
-  if (!summary.budget?.hardLimit) return "ok";
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 3 * 60_000).toISOString();
-  const active = await env.DB.prepare(
-    `SELECT COALESCE(SUM(reserved_tokens), 0) AS tokens,
-            COALESCE(SUM(reserved_cost_microusd), 0) AS cost
-       FROM gateway_budget_reservations WHERE expires_at > ?1`,
-  ).bind(now.toISOString()).first<{ tokens: number; cost: number }>();
-  if (summary.budget.monthlyTokenLimit && summary.usage.totalTokens + (active?.tokens ?? 0) + tokens > summary.budget.monthlyTokenLimit) {
-    return "token_budget_exceeded";
-  }
-  if (summary.budget.monthlyCostLimitUsd && costMicrousd !== null &&
-      summary.usage.estimatedCostUsd + ((active?.cost ?? 0) + costMicrousd) / 1_000_000 > summary.budget.monthlyCostLimitUsd) {
-    return "cost_budget_exceeded";
-  }
   const inserted = await env.DB.prepare(
     `INSERT INTO gateway_budget_reservations
-      (id, request_id, reserved_tokens, reserved_cost_microusd, created_at, expires_at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+      (id, request_id, reserved_tokens, reserved_cost_microusd, created_at, expires_at,
+       project_id, workflow_run_id)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9
       WHERE NOT EXISTS (
         SELECT 1 FROM gateway_budgets b
          WHERE b.id = 'default' AND b.hard_limit = 1 AND (
@@ -107,13 +119,54 @@ async function reserveBudget(
              (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE created_at >= ?7) +
              (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?4 > b.monthly_cost_limit_microusd)
          )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM scoped_budgets b
+         WHERE ?8 IS NOT NULL AND b.scope_type = 'project' AND b.scope_id = ?8 AND b.hard_limit = 1 AND (
+           (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE project_id = ?8) +
+           (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE project_id = ?8 AND expires_at > ?5) + ?3 > b.token_limit
+           OR
+           (?4 IS NOT NULL AND
+             (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE project_id = ?8) +
+             (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations WHERE project_id = ?8 AND expires_at > ?5) + ?4 > b.cost_limit_microusd)
+         )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM scoped_budgets b
+         WHERE ?9 IS NOT NULL AND b.scope_type = 'workflow' AND b.scope_id = ?9 AND b.hard_limit = 1 AND (
+           (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE workflow_run_id = ?9) +
+           (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE workflow_run_id = ?9 AND expires_at > ?5) + ?3 > b.token_limit
+           OR
+           (?4 IS NOT NULL AND
+             (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE workflow_run_id = ?9) +
+             (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations WHERE workflow_run_id = ?9 AND expires_at > ?5) + ?4 > b.cost_limit_microusd)
+         )
       )`,
-  ).bind(crypto.randomUUID(), requestId, tokens, costMicrousd, now.toISOString(), expiresAt, monthStart()).run();
+  ).bind(
+    crypto.randomUUID(), requestId, tokens, costMicrousd, now.toISOString(), expiresAt,
+    monthStart(), context?.projectId ?? null, context?.workflowRunId ?? null,
+  ).run();
   if ((inserted.meta.changes ?? 0) === 1) return "ok";
-  const latest = await readUsageSummary(env);
-  return latest.budget?.monthlyTokenLimit && latest.usage.totalTokens + tokens > latest.budget.monthlyTokenLimit
-    ? "token_budget_exceeded"
-    : "cost_budget_exceeded";
+  const tokenExceeded = await env.DB.prepare(
+    `SELECT 1 AS exceeded WHERE EXISTS (
+       SELECT 1 FROM gateway_budgets b WHERE b.id = 'default' AND b.hard_limit = 1
+        AND b.monthly_token_limit IS NOT NULL AND
+          (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE created_at >= ?1) +
+          (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?2 > b.monthly_token_limit
+     ) OR EXISTS (
+       SELECT 1 FROM scoped_budgets b WHERE b.hard_limit = 1 AND (
+         (?3 IS NOT NULL AND b.scope_type = 'project' AND b.scope_id = ?3 AND
+          (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE project_id = ?3) +
+          (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE project_id = ?3 AND expires_at > ?5) + ?2 > b.token_limit)
+         OR
+         (?4 IS NOT NULL AND b.scope_type = 'workflow' AND b.scope_id = ?4 AND
+          (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE workflow_run_id = ?4) +
+          (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE workflow_run_id = ?4 AND expires_at > ?5) + ?2 > b.token_limit)
+       )
+     )`,
+  ).bind(monthStart(), tokens, context?.projectId ?? null, context?.workflowRunId ?? null, now.toISOString())
+    .first<{ exceeded: number }>();
+  return tokenExceeded ? "token_budget_exceeded" : "cost_budget_exceeded";
 }
 
 async function releaseBudget(env: Env, requestId: string): Promise<void> {
@@ -308,12 +361,15 @@ export async function handleGateway(
   const price = getModelPrice(modelId, env);
   const estimatedInputTokens = messages.reduce((total, message) => total + estimateTextTokens(message.content as string), 0);
   const maximumCostMicrousd = estimateCostMicrousd(price, estimatedInputTokens, maxOutputTokens);
-  const reservation = await reserveBudget(env, requestId, estimatedInputTokens + maxOutputTokens, maximumCostMicrousd);
+  const resolvedContext = await resolveExecutionContext(env, executionContext);
+  const reservation = await reserveBudget(
+    env, requestId, estimatedInputTokens + maxOutputTokens, maximumCostMicrousd, resolvedContext,
+  );
   if (reservation === "token_budget_exceeded") {
-    return error(429, reservation, "Monthly Token budget would be exceeded.", "budget_error");
+    return error(429, reservation, "Token budget would be exceeded.", "budget_error");
   }
   if (reservation === "cost_budget_exceeded") {
-    return error(429, reservation, "Monthly cost budget would be exceeded.", "budget_error");
+    return error(429, reservation, "Cost budget would be exceeded.", "budget_error");
   }
 
   try {
@@ -341,20 +397,21 @@ export async function handleGateway(
         `INSERT INTO gateway_usage_events
           (id, request_id, model_id, provider, input_tokens, output_tokens, total_tokens,
            estimated_cost_microusd, created_at, source, workflow_run_id, node_run_id,
-           room_id, agent_id, execution_attempt_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+           room_id, agent_id, execution_attempt_id, project_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(request_id) DO NOTHING`,
       ).bind(
         crypto.randomUUID(), requestId, modelId, selectedModel.provider,
         usage.prompt_tokens, usage.completion_tokens, usage.total_tokens,
         estimateCostMicrousd(price, usage.prompt_tokens, usage.completion_tokens),
         new Date().toISOString(),
-        executionContext?.source ?? null,
-        executionContext?.workflowRunId ?? null,
-        executionContext?.nodeRunId ?? null,
-        executionContext?.roomId ?? null,
-        executionContext?.agentId ?? null,
-        executionContext?.executionAttemptId ?? null,
+        resolvedContext?.source ?? null,
+        resolvedContext?.workflowRunId ?? null,
+        resolvedContext?.nodeRunId ?? null,
+        resolvedContext?.roomId ?? null,
+        resolvedContext?.agentId ?? null,
+        resolvedContext?.executionAttemptId ?? null,
+        resolvedContext?.projectId ?? null,
       ).run();
     }
 

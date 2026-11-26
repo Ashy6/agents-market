@@ -1,16 +1,22 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { completeLogin, getAccessToken, isOidcConfigured, startLogin } from './auth'
+import { completeLogin, getAccessToken, isLocalAuthMode, isOidcConfigured, startLogin } from './auth'
 
 export default function AuthGate({ children }: { children: ReactNode }) {
   const configured = isOidcConfigured()
+  const localMode = isLocalAuthMode()
   const isCallback = window.location.pathname.replace(/\/$/, '') === '/auth/callback'
   const [state, setState] = useState<'loading' | 'authenticated' | 'anonymous' | 'error'>(
-    configured ? 'loading' : 'authenticated',
+    localMode ? 'authenticated' : 'loading',
   )
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!configured) return
+    if (localMode) return
+    if (!configured) {
+      setError('生产 OIDC 尚未配置。请设置 Issuer、Client ID 和 Audience。')
+      setState('error')
+      return
+    }
     if (!isCallback) {
       setState(getAccessToken() ? 'authenticated' : 'anonymous')
       return
@@ -24,7 +30,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         setError(reason instanceof Error ? reason.message : '登录失败')
         setState('error')
       })
-  }, [configured, isCallback])
+  }, [configured, isCallback, localMode])
 
   if (state === 'authenticated') return <>{children}</>
   return (

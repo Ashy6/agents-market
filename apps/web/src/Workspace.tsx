@@ -62,6 +62,13 @@ type ExecutionAudit = {
     durationMs: number | null
   }>
 }
+type ScopeBudget = {
+  scope: 'project' | 'workflow'
+  scopeId: string
+  budget: { tokenLimit: number; costLimitUsd: number; hardLimit: boolean; warningPercent: number; updatedAt: string } | null
+  usage: { requests: number; totalTokens: number; estimatedCostUsd: number; reservedTokens: number; reservedCostUsd: number }
+  utilization: { tokenPercent: number; costPercent: number; warning: boolean; exceeded: boolean }
+}
 type ChatMessage = {
   id: string
   senderType: 'user' | 'agent' | 'system'
@@ -102,6 +109,14 @@ export default function Workspace() {
   const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [executionAudit, setExecutionAudit] = useState<ExecutionAudit | null>(null)
+  const [projectBudget, setProjectBudget] = useState<ScopeBudget | null>(null)
+  const [workflowBudget, setWorkflowBudget] = useState<ScopeBudget | null>(null)
+  const [projectBudgetTokens, setProjectBudgetTokens] = useState(500000)
+  const [projectBudgetUsd, setProjectBudgetUsd] = useState(50)
+  const [projectBudgetHard, setProjectBudgetHard] = useState(true)
+  const [workflowBudgetTokens, setWorkflowBudgetTokens] = useState(100000)
+  const [workflowBudgetUsd, setWorkflowBudgetUsd] = useState(10)
+  const [workflowBudgetHard, setWorkflowBudgetHard] = useState(true)
   const [workflowRunId, setWorkflowRunId] = useState('')
   const [requirement, setRequirement] = useState('')
   const [workflowStatus, setWorkflowStatus] = useState('not_started')
@@ -153,6 +168,22 @@ export default function Workspace() {
       .then((data: { items: Room[] }) => {
         setRooms(data.items)
         setRoomId((current) => data.items.some((room) => room.id === current) ? current : data.items[0]?.id || '')
+      })
+  }, [apiBase, projectId])
+
+  useEffect(() => {
+    setProjectBudget(null)
+    if (!projectId) return
+    void authFetch(`${apiBase}/projects/${encodeURIComponent(projectId)}/budget`)
+      .then(async (response) => {
+        if (!response.ok) return
+        const data = await response.json() as ScopeBudget
+        setProjectBudget(data)
+        if (data.budget) {
+          setProjectBudgetTokens(data.budget.tokenLimit)
+          setProjectBudgetUsd(data.budget.costLimitUsd)
+          setProjectBudgetHard(data.budget.hardLimit)
+        }
       })
   }, [apiBase, projectId])
 
@@ -246,10 +277,11 @@ export default function Workspace() {
   useEffect(() => {
     if (!workflowRunId) return
     const refresh = async () => {
-      const [workflowResponse, artifactResponse, auditResponse] = await Promise.all([
+      const [workflowResponse, artifactResponse, auditResponse, budgetResponse] = await Promise.all([
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}`),
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}/artifacts`),
         authFetch(`${apiBase}/workflow-runs/${workflowRunId}/execution-audit`),
+        authFetch(`${apiBase}/workflow-runs/${workflowRunId}/budget`),
       ])
       if (!workflowResponse.ok) return
       const data = await workflowResponse.json() as {
@@ -264,6 +296,15 @@ export default function Workspace() {
         setArtifacts(artifactData.items)
       }
       if (auditResponse.ok) setExecutionAudit(await auditResponse.json() as ExecutionAudit)
+      if (budgetResponse.ok) {
+        const budgetData = await budgetResponse.json() as ScopeBudget
+        setWorkflowBudget(budgetData)
+        if (budgetData.budget) {
+          setWorkflowBudgetTokens(budgetData.budget.tokenLimit)
+          setWorkflowBudgetUsd(budgetData.budget.costLimitUsd)
+          setWorkflowBudgetHard(budgetData.budget.hardLimit)
+        }
+      }
     }
     void refresh()
     const timer = window.setInterval(() => void refresh(), 15000)
@@ -348,12 +389,38 @@ export default function Workspace() {
     const response = await authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/workflow-runs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requirement }),
+      body: JSON.stringify({
+        requirement,
+        tokenBudget: workflowBudgetTokens,
+        costBudgetUsd: workflowBudgetUsd,
+        hardBudgetLimit: workflowBudgetHard,
+        budgetWarningPercent: 80,
+      }),
     })
     if (!response.ok) return setError('启动工作流失败')
     const run = await response.json() as { id: string; status: string }
     setWorkflowRunId(run.id)
     setWorkflowStatus(run.status)
+  }
+
+  const saveBudget = async (scope: 'project' | 'workflow') => {
+    const scopeId = scope === 'project' ? projectId : workflowRunId
+    if (!scopeId) return
+    const tokenLimit = scope === 'project' ? projectBudgetTokens : workflowBudgetTokens
+    const costLimitUsd = scope === 'project' ? projectBudgetUsd : workflowBudgetUsd
+    const hardLimit = scope === 'project' ? projectBudgetHard : workflowBudgetHard
+    const path = scope === 'project'
+      ? `/projects/${encodeURIComponent(scopeId)}/budget`
+      : `/workflow-runs/${encodeURIComponent(scopeId)}/budget`
+    const response = await authFetch(`${apiBase}${path}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tokenLimit, costLimitUsd, hardLimit, warningPercent: 80 }),
+    })
+    const data = await response.json().catch(() => null) as ScopeBudget & { error?: string } | null
+    if (!response.ok || !data) return setError(data?.error || '保存预算失败')
+    if (scope === 'project') setProjectBudget(data)
+    else setWorkflowBudget(data)
   }
 
   const sendMessage = () => {
@@ -507,6 +574,32 @@ export default function Workspace() {
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500" style={{ width: `${workflowProgress}%` }} /></div>
             <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold tabular-nums text-white">{workflowProgress}% · {workflowStatus}</span>
           </div>
+          {projectId && <div className="am-card mb-4 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div><div className="am-eyebrow">BUDGET GUARDRAILS</div><h3 className="mt-1 font-medium">项目与工作流预算</h3></div>
+              <span className="text-xs text-slate-500">80% 预警 · 硬限制采用并发原子预留</span>
+            </div>
+            <div className="mt-3 grid gap-3 xl:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <div className="mb-2 flex items-center justify-between"><span className="text-sm font-semibold">项目总预算</span><span className={`text-xs ${projectBudget?.utilization.warning ? 'text-amber-700' : 'text-slate-500'}`}>{projectBudget?.budget ? `${Math.max(projectBudget.utilization.tokenPercent, projectBudget.utilization.costPercent).toFixed(1)}% 已用` : '尚未设置'}</span></div>
+                <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                  <label className="text-[10px] text-slate-500">Token 上限<input aria-label="项目 Token 预算" type="number" min={1} value={projectBudgetTokens} onChange={(event) => setProjectBudgetTokens(Math.max(1, event.target.valueAsNumber || 1))} className="am-input mt-1 w-full py-1.5" /></label>
+                  <label className="text-[10px] text-slate-500">费用上限 USD<input aria-label="项目费用预算" type="number" min={0.01} step={0.01} value={projectBudgetUsd} onChange={(event) => setProjectBudgetUsd(Math.max(0.01, event.target.valueAsNumber || 0.01))} className="am-input mt-1 w-full py-1.5" /></label>
+                  <button onClick={() => void saveBudget('project')} className="am-button-secondary self-end px-3 py-1.5">保存</button>
+                </div>
+                <label className="mt-2 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={projectBudgetHard} onChange={(event) => setProjectBudgetHard(event.target.checked)} />超额时阻止新模型调用</label>
+              </div>
+              <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3">
+                <div className="mb-2 flex items-center justify-between"><span className="text-sm font-semibold">{workflowRunId ? '当前工作流预算' : '新工作流预算'}</span><span className={`text-xs ${workflowBudget?.utilization.warning ? 'text-amber-700' : 'text-slate-500'}`}>{workflowRunId && workflowBudget?.budget ? `${Math.max(workflowBudget.utilization.tokenPercent, workflowBudget.utilization.costPercent).toFixed(1)}% 已用` : '启动时自动写入'}</span></div>
+                <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                  <label className="text-[10px] text-slate-500">Token 上限<input aria-label="工作流 Token 预算" type="number" min={1} value={workflowBudgetTokens} onChange={(event) => setWorkflowBudgetTokens(Math.max(1, event.target.valueAsNumber || 1))} className="am-input mt-1 w-full py-1.5" /></label>
+                  <label className="text-[10px] text-slate-500">费用上限 USD<input aria-label="工作流费用预算" type="number" min={0.01} step={0.01} value={workflowBudgetUsd} onChange={(event) => setWorkflowBudgetUsd(Math.max(0.01, event.target.valueAsNumber || 0.01))} className="am-input mt-1 w-full py-1.5" /></label>
+                  <button onClick={() => void saveBudget('workflow')} disabled={!workflowRunId} className="am-button-primary self-end px-3 py-1.5">更新</button>
+                </div>
+                <label className="mt-2 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={workflowBudgetHard} onChange={(event) => setWorkflowBudgetHard(event.target.checked)} />超额时阻止新模型调用</label>
+              </div>
+            </div>
+          </div>}
           {workflowRunId && <div className="am-card mb-4 p-4">
             <div className="flex items-center gap-3">
               <h3 className="font-medium">制品与 Agent 产出</h3>
