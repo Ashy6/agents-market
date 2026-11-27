@@ -1,8 +1,8 @@
 import type { Env } from "../api";
 import type { UserAuthContext } from "../auth";
-import type { WorkflowGraph, WorkflowNodeDefinition } from "./software-development";
+import { calculateWorkflowProgress, type NodeStatus, type WorkflowGraph, type WorkflowNodeDefinition } from "./software-development";
 
-type RecoveryIssueKind = "failed" | "expired_lease" | "review_failure";
+type RecoveryIssueKind = "failed" | "expired_lease" | "review_failure" | "dead_letter";
 
 type RecoveryNodeRow = {
   id: string;
@@ -13,6 +13,7 @@ type RecoveryNodeRow = {
   errorJson: string | null;
   leaseOwner: string | null;
   leaseExpiresAt: string | null;
+  recoveryCount?: number;
 };
 
 function response(body: unknown, status = 200): Response {
@@ -51,12 +52,28 @@ export function classifyRecoveryIssue(
   now = new Date().toISOString(),
 ): RecoveryIssueKind | null {
   const error = parseObject(node.errorJson);
+  if (error.code === "stuck_node_dead_letter") return "dead_letter";
   if (node.status === "blocked" && error.code === "automatic_review_failed") return "review_failure";
   if (node.status === "failed") return "failed";
   if (["running", "reviewing"].includes(node.status) && node.leaseExpiresAt && node.leaseExpiresAt <= now) {
     return "expired_lease";
   }
   return null;
+}
+
+export function descendantNodeKeys(graph: WorkflowGraph, nodeKey: string): Set<string> {
+  const result = new Set<string>([nodeKey]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of graph.nodes) {
+      if (!result.has(node.key) && node.dependencies.some((dependency) => result.has(dependency))) {
+        result.add(node.key);
+        changed = true;
+      }
+    }
+  }
+  return result;
 }
 
 function eventStatement(
@@ -103,7 +120,7 @@ async function loadLatestNode(
   return env.DB.prepare(
     `SELECT node.id, node.node_key AS nodeKey, node.attempt, node.status, node.version,
             node.error_json AS errorJson, node.lease_owner AS leaseOwner,
-            node.lease_expires_at AS leaseExpiresAt
+            node.lease_expires_at AS leaseExpiresAt, COALESCE(node.recovery_count, 0) AS recoveryCount
        FROM node_runs node
       WHERE node.id = ?1 AND node.workflow_run_id = ?2
         AND node.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
@@ -146,7 +163,7 @@ export async function listRecoveryIssues(
   const result = await env.DB.prepare(
     `SELECT node.id, node.node_key AS nodeKey, node.attempt, node.status, node.version,
             node.error_json AS errorJson, node.lease_owner AS leaseOwner,
-            node.lease_expires_at AS leaseExpiresAt
+            node.lease_expires_at AS leaseExpiresAt, COALESCE(node.recovery_count, 0) AS recoveryCount
        FROM node_runs node
       WHERE node.workflow_run_id = ?1
         AND node.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
@@ -167,9 +184,180 @@ export async function listRecoveryIssues(
       optional: Boolean(definition?.optional),
       errorCode: typeof error.code === "string" ? error.code : null,
       errorMessage: typeof error.message === "string" ? error.message : null,
+      recoveryCount: node.recoveryCount ?? 0,
     }];
   });
   return response({ items, generatedAt: now });
+}
+
+export async function restartWorkflowFromNode(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  runId: string,
+): Promise<Response> {
+  if (!env.DB || !env.PROJECT_WORKFLOW) return response({ error: "D1 and PROJECT_WORKFLOW bindings are required" }, 503);
+  if (!canManage(auth)) return response({ error: "Only organization owners and admins can restart workflows" }, 403);
+  const body = await jsonObject(request);
+  const nodeKey = typeof body?.nodeKey === "string" ? body.nodeKey.trim() : "";
+  if (!nodeKey) return response({ error: "nodeKey is required" }, 400);
+  const source = await env.DB.prepare(
+    `SELECT wr.status, COALESCE(wr.control_state, 'active') AS controlState,
+            wr.workflow_revision_id AS revisionId, wr.room_id AS roomId,
+            revision.graph_json AS graphJson
+       FROM workflow_runs wr
+       JOIN workflow_revisions revision ON revision.id = wr.workflow_revision_id
+       JOIN project_rooms room ON room.id = wr.room_id
+       JOIN projects project ON project.id = room.project_id
+      WHERE wr.id = ?1 AND project.organization_id = ?2`,
+  ).bind(runId, auth.organizationId).first<{
+    status: string; controlState: string; revisionId: string; roomId: string; graphJson: string;
+  }>();
+  if (!source) return response({ error: "Workflow run not found" }, 404);
+  if (!(["failed", "cancelled", "succeeded"].includes(source.status) || source.controlState === "paused")) {
+    return response({ error: "Pause the active workflow before restarting from a node" }, 409);
+  }
+  const graph = JSON.parse(source.graphJson) as WorkflowGraph;
+  if (!graph.nodes.some((node) => node.key === nodeKey)) return response({ error: "Workflow node not found" }, 404);
+  const resetKeys = descendantNodeKeys(graph, nodeKey);
+  const nodes = await env.DB.prepare(
+    `SELECT id, node_key AS nodeKey, status, input_json AS inputJson,
+            output_json AS outputJson, agent_revision_id AS agentRevisionId
+       FROM node_runs node
+      WHERE workflow_run_id = ?1
+        AND attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
+          WHERE latest.workflow_run_id = node.workflow_run_id AND latest.node_key = node.node_key)`,
+  ).bind(runId).all<{
+    id: string; nodeKey: string; status: string; inputJson: string; outputJson: string | null; agentRevisionId: string | null;
+  }>();
+  const previousByKey = new Map(nodes.results.map((node) => [node.nodeKey, node]));
+  const unsafe = graph.nodes.filter((node) => !resetKeys.has(node.key) && previousByKey.get(node.key)?.status !== "succeeded");
+  if (unsafe.length > 0) {
+    return response({ error: `Cannot preserve incomplete nodes: ${unsafe.map((node) => node.name).join(", ")}` }, 409);
+  }
+  const assignments = await env.DB.prepare(
+    `SELECT node_key AS nodeKey, agent_id AS agentId, agent_role AS agentRole
+       FROM workflow_node_assignments WHERE workflow_run_id = ?1`,
+  ).bind(runId).all<{ nodeKey: string; agentId: string; agentRole: string }>();
+  const budget = await env.DB.prepare(
+    `SELECT token_limit AS tokenLimit, cost_limit_microusd AS costLimitMicrousd,
+            hard_limit AS hardLimit, warning_percent AS warningPercent
+       FROM scoped_budgets WHERE scope_type = 'workflow' AND scope_id = ?1`,
+  ).bind(runId).first<{ tokenLimit: number; costLimitMicrousd: number; hardLimit: number; warningPercent: number }>();
+  if (source.controlState === "paused") {
+    try { await (await env.PROJECT_WORKFLOW.get(runId)).terminate(); } catch { /* source state remains auditable */ }
+  }
+  const newRunId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const statuses: Record<string, NodeStatus> = Object.fromEntries(
+    graph.nodes.map((node) => [node.key, resetKeys.has(node.key) ? "pending" : "succeeded"]),
+  );
+  const initialProgress = calculateWorkflowProgress(graph, statuses);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO workflow_runs
+        (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at,
+         parent_run_id, restarted_from_node_key)
+       VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?6, ?7, ?8)`,
+    ).bind(newRunId, source.revisionId, source.roomId, initialProgress, auth.userId, now, runId, nodeKey),
+    ...graph.nodes.map((node) => {
+      const previous = previousByKey.get(node.key);
+      const preserved = !resetKeys.has(node.key);
+      return env.DB!.prepare(
+        `INSERT INTO node_runs
+          (id, workflow_run_id, node_key, agent_revision_id, attempt, status, progress,
+           input_json, output_json, error_json, version, created_at, updated_at, completed_at)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, NULL, 0, ?9, ?9, ?10)`,
+      ).bind(
+        crypto.randomUUID(), newRunId, node.key, previous?.agentRevisionId ?? null,
+        preserved ? "succeeded" : "pending", preserved ? 100 : 0,
+        previous?.inputJson ?? "{}", preserved ? previous?.outputJson ?? null : null,
+        now, preserved ? now : null,
+      );
+    }),
+    ...assignments.results.map((assignment) => env.DB!.prepare(
+      `INSERT INTO workflow_node_assignments (workflow_run_id, node_key, agent_id, agent_role, assigned_at)
+       VALUES (?1, ?2, ?3, ?4, ?5)`,
+    ).bind(newRunId, assignment.nodeKey, assignment.agentId, assignment.agentRole, now)),
+    ...(budget ? [env.DB.prepare(
+      `INSERT INTO scoped_budgets
+        (id, scope_type, scope_id, token_limit, cost_limit_microusd, hard_limit,
+         warning_percent, updated_by, updated_at)
+       VALUES (?1, 'workflow', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+    ).bind(crypto.randomUUID(), newRunId, budget.tokenLimit, budget.costLimitMicrousd, budget.hardLimit, budget.warningPercent, auth.userId, now)] : []),
+    eventStatement(env, runId, "workflow.restart-created", auth.userId, { newRunId, nodeKey }, now),
+    env.DB.prepare(
+      `INSERT INTO workflow_events
+        (id, workflow_run_id, sequence_no, event_type, actor_type, actor_id, payload_json, created_at)
+       VALUES (?1, ?2, 1, 'workflow.restarted-from-node', 'user', ?3, ?4, ?5)`,
+    ).bind(crypto.randomUUID(), newRunId, auth.userId, JSON.stringify({ parentRunId: runId, nodeKey, preservedProgress: initialProgress }), now),
+  ]);
+  await env.PROJECT_WORKFLOW.create({ id: newRunId, params: { workflowRunId: newRunId } });
+  return response({ accepted: true, runId: newRunId, parentRunId: runId, nodeKey, progress: initialProgress }, 202);
+}
+
+export type RecoveryMaintenanceSummary = { scanned: number; recovered: number; deadLettered: number };
+
+export async function recoverStuckWorkflowNodes(env: Env): Promise<RecoveryMaintenanceSummary> {
+  const summary: RecoveryMaintenanceSummary = { scanned: 0, recovered: 0, deadLettered: 0 };
+  if (!env.DB) return summary;
+  const now = new Date().toISOString();
+  const expired = await env.DB.prepare(
+    `SELECT node.id, node.workflow_run_id AS runId, node.node_key AS nodeKey,
+            node.status, node.lease_owner AS leaseOwner,
+            COALESCE(node.recovery_count, 0) AS recoveryCount
+       FROM node_runs node
+       JOIN workflow_runs run ON run.id = node.workflow_run_id
+      WHERE run.status = 'running' AND COALESCE(run.control_state, 'active') = 'active'
+        AND node.status IN ('running', 'reviewing') AND node.lease_expires_at <= ?1
+        AND node.attempt = (SELECT MAX(latest.attempt) FROM node_runs latest
+          WHERE latest.workflow_run_id = node.workflow_run_id AND latest.node_key = node.node_key)
+      ORDER BY node.lease_expires_at ASC LIMIT 50`,
+  ).bind(now).all<{ id: string; runId: string; nodeKey: string; status: string; leaseOwner: string | null; recoveryCount: number }>();
+  summary.scanned = expired.results.length;
+  for (const node of expired.results) {
+    const deadLetter = node.recoveryCount >= 2;
+    const nextStatus = deadLetter ? (node.status === "reviewing" ? "blocked" : "failed") : (node.status === "reviewing" ? "reviewing" : "ready");
+    const error = deadLetter ? JSON.stringify({ code: "stuck_node_dead_letter", message: "Execution lease expired repeatedly and requires owner action" }) : null;
+    const updated = await env.DB.prepare(
+      `UPDATE node_runs SET status = ?1, lease_owner = NULL, lease_expires_at = NULL,
+              recovery_count = recovery_count + 1, error_json = ?2,
+              version = version + 1, updated_at = ?3
+        WHERE id = ?4 AND lease_expires_at <= ?3 AND status IN ('running', 'reviewing')`,
+    ).bind(nextStatus, error, now, node.id).run();
+    if (updated.meta.changes !== 1) continue;
+    await env.DB.prepare(
+      `UPDATE agent_execution_attempts SET status = 'failed', error_code = 'lease_expired',
+              error_message = 'Execution lease expired before completion', completed_at = ?1
+        WHERE node_run_id = ?2 AND status = 'running'`,
+    ).bind(now, node.id).run();
+    if (deadLetter) {
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO workflow_dead_letters
+            (id, workflow_run_id, node_run_id, node_key, reason, payload_json, status, created_at)
+           VALUES (?1, ?2, ?3, ?4, 'repeated_lease_expiry', ?5, 'open', ?6)
+           ON CONFLICT(node_run_id) DO UPDATE SET payload_json = excluded.payload_json, status = 'open', created_at = excluded.created_at`,
+        ).bind(crypto.randomUUID(), node.runId, node.id, node.nodeKey, JSON.stringify({ previousOwner: node.leaseOwner, recoveryCount: node.recoveryCount + 1 }), now),
+        env.DB.prepare(
+          `INSERT INTO workflow_events
+            (id, workflow_run_id, sequence_no, event_type, actor_type, actor_id, payload_json, created_at)
+           SELECT ?1, ?2, COALESCE(MAX(sequence_no), 0) + 1, 'node.dead-lettered', 'system',
+                  'recovery-sweeper', ?3, ?4 FROM workflow_events WHERE workflow_run_id = ?2`,
+        ).bind(crypto.randomUUID(), node.runId, JSON.stringify({ nodeKey: node.nodeKey, nodeRunId: node.id }), now),
+      ]);
+      summary.deadLettered += 1;
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO workflow_events
+          (id, workflow_run_id, sequence_no, event_type, actor_type, actor_id, payload_json, created_at)
+         SELECT ?1, ?2, COALESCE(MAX(sequence_no), 0) + 1, 'node.auto-recovered', 'system',
+                'recovery-sweeper', ?3, ?4 FROM workflow_events WHERE workflow_run_id = ?2`,
+      ).bind(crypto.randomUUID(), node.runId, JSON.stringify({ nodeKey: node.nodeKey, nodeRunId: node.id, recoveryCount: node.recoveryCount + 1 }), now).run();
+      summary.recovered += 1;
+    }
+  }
+  return summary;
 }
 
 export async function releaseExpiredNodeLease(
@@ -285,5 +473,9 @@ export async function manuallyCompleteNode(
     ]);
     return response({ error: "Output was saved but the Workflow event must be retried" }, 503);
   }
+  await env.DB.prepare(
+    `UPDATE workflow_dead_letters SET status = 'resolved', resolved_at = ?1,
+            resolution_json = ?2 WHERE node_run_id = ?3 AND status = 'open'`,
+  ).bind(new Date().toISOString(), JSON.stringify({ action, actorId: auth.userId }), node.id).run();
   return response({ accepted: true, nodeRunId: node.id, nodeKey: node.nodeKey, action, eventType }, 202);
 }

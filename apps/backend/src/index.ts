@@ -48,7 +48,9 @@ import {
 import {
   listRecoveryIssues,
   manuallyCompleteNode,
+  recoverStuckWorkflowNodes,
   releaseExpiredNodeLease,
+  restartWorkflowFromNode,
 } from "./orchestration/recovery-api";
 import { readScopedBudget, updateScopedBudget } from "./billing/scoped-budgets";
 import { readAgentBudget, updateAgentBudget } from "./billing/agent-budgets";
@@ -433,6 +435,13 @@ const worker = {
       return listRecoveryIssues(env, auth, decodeURIComponent(workflowRecoveryMatch[1]));
     }
 
+    const workflowRestartMatch = /^\/workflow-runs\/([^/]+)\/restart-from-node$/.exec(pathname);
+    if (workflowRestartMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return restartWorkflowFromNode(request, env, auth, decodeURIComponent(workflowRestartMatch[1]));
+    }
+
     const leaseReleaseMatch = /^\/workflow-runs\/([^/]+)\/node-runs\/([^/]+)\/release-lease$/.exec(pathname);
     if (leaseReleaseMatch && request.method === "POST") {
       const auth = await requireUser(request, env, corsHeaders);
@@ -700,12 +709,16 @@ const worker = {
     env: Env,
     context: ExecutionContext,
   ): Promise<void> {
-    context.waitUntil(Promise.all([
-      runAutomaticExecutions(env),
-      cleanupPublicRateLimits(env),
-    ]).then(([executor]) => {
-      console.log(JSON.stringify({ event: "scheduled.maintenance", executor, timestamp: new Date().toISOString() }));
-    }).catch((error) => {
+    context.waitUntil((async () => {
+      // Recover expired ownership first so the executor never races the sweeper
+      // while trying to reclaim the same node lease.
+      const recovery = await recoverStuckWorkflowNodes(env);
+      const [executor] = await Promise.all([
+        runAutomaticExecutions(env),
+        cleanupPublicRateLimits(env),
+      ]);
+      console.log(JSON.stringify({ event: "scheduled.maintenance", executor, recovery, timestamp: new Date().toISOString() }));
+    })().catch((error) => {
       console.error(JSON.stringify({
         event: "scheduled.maintenance.failed",
         error: error instanceof Error ? error.message : String(error),

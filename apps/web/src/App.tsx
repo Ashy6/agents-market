@@ -73,6 +73,9 @@ function App() {
   const [recommendations, setRecommendations] = useState<Array<{ agent: Agent; score: number }>>([])
   const [agentSearch, setAgentSearch] = useState('')
   const [agentCategory, setAgentCategory] = useState('全部')
+  const [agentsLoading, setAgentsLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [loadRetry, setLoadRetry] = useState(0)
 
   // Initialize chat
   const chat = useMemo(() => {
@@ -88,6 +91,8 @@ function App() {
   // Load agents from backend
   useEffect(() => {
     const loadAgents = async () => {
+      setAgentsLoading(true)
+      setLoadError('')
       try {
         const agentsApi = backendApiUrl.replace('/chat', '/agents')
         const response = await authFetch(agentsApi)
@@ -97,11 +102,13 @@ function App() {
 
         setSelectedAgentId(data.items[0]?.id || null)
       } catch (error) {
-        console.error('Failed to load agents:', error)
+        setLoadError(error instanceof Error ? error.message : '加载 Agent 失败')
+      } finally {
+        setAgentsLoading(false)
       }
     }
     void loadAgents()
-  }, [backendApiUrl])
+  }, [backendApiUrl, loadRetry])
 
   // Load models from backend
   useEffect(() => {
@@ -113,11 +120,11 @@ function App() {
         const data: ModelListResponse = await response.json()
         setModels(data.items)
       } catch (error) {
-        console.error('Failed to load models:', error)
+        setLoadError(error instanceof Error ? error.message : '加载模型失败')
       }
     }
     void loadModels()
-  }, [backendApiUrl])
+  }, [backendApiUrl, loadRetry])
 
   // Load conversation history when switching agents
   useEffect(() => {
@@ -462,7 +469,8 @@ function App() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {filteredAgents.map((agent) => (
+            {agentsLoading && <div className="space-y-2 p-2" aria-label="正在加载 Agent"><div className="am-skeleton h-14" /><div className="am-skeleton h-14" /><div className="am-skeleton h-14" /></div>}
+            {!agentsLoading && filteredAgents.map((agent) => (
               <div key={agent.id} className={`flex items-start rounded-xl transition-all ${agent.id === selectedAgentId ? 'bg-teal-50 text-teal-950 ring-1 ring-teal-200 shadow-sm' : 'text-slate-700 hover:bg-slate-50'}`}>
                 <button onClick={() => handleSelectAgent(agent.id)} className="min-w-0 flex-1 px-3 py-2.5 text-left">
                   <div className="truncate text-sm font-medium">{agent.name}</div>
@@ -476,7 +484,7 @@ function App() {
                 )}
               </div>
             ))}
-            {filteredAgents.length === 0 && <div className="px-3 py-8 text-center text-sm text-slate-400">没有匹配的 Agent</div>}
+            {!agentsLoading && filteredAgents.length === 0 && <div className="am-empty mx-2 my-6"><div className="am-empty-icon">⌕</div><div className="font-medium text-slate-700">没有匹配的 Agent</div><div className="mt-1 text-xs text-slate-400">调整搜索条件，或创建一个新角色。</div></div>}
           </div>
         </aside>
 
@@ -615,11 +623,12 @@ function App() {
 
         {/* Chat Area */}
         <div className="flex-1 flex flex-col min-w-0">
+          {loadError && <div role="alert" className="am-alert-error m-3 mb-0"><span className="min-w-0 flex-1">{loadError}</span><button type="button" onClick={() => setLoadRetry((value) => value + 1)} className="am-button-secondary shrink-0 px-3 py-1.5 text-xs">重试</button><button type="button" onClick={() => setLoadError('')} aria-label="关闭错误" className="px-1 text-lg">×</button></div>}
           {/* Messages */}
           <main className="am-scrollbar flex-1 overflow-y-auto p-4 sm:p-6">
             {messages.length === 0 ? (
               <div className="flex items-center justify-center h-full">
-                <div className="am-card max-w-xl p-8 text-center text-slate-500 sm:p-12">
+                <div className="am-card mx-2 max-w-xl p-7 text-center text-slate-500 sm:p-12">
                   <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-100 to-blue-100 text-xl font-black text-teal-800">AI</div>
                   <div className="mb-2 text-lg font-semibold text-slate-800">
                     {selectedAgent?.name || '选择一个 Agent 开始对话'}
@@ -653,7 +662,7 @@ function App() {
                       <ReactMarkdown>
                         {message.parts
                           .filter((p) => p.type === 'text')
-                          .map((p: any) => p.text)
+                          .map((p) => p.text)
                           .join('')}
                       </ReactMarkdown>
                     </div>
@@ -675,7 +684,7 @@ function App() {
           </main>
 
           {/* Input Area */}
-          <footer className="border-t border-slate-200 bg-white/90 px-3 pb-3 pt-2 backdrop-blur-xl md:px-6 md:pb-5">
+          <footer className="border-t border-slate-200 bg-white/90 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl md:px-6 md:pb-5">
             <div className="flex items-center gap-2 mb-2 text-sm text-gray-600">
               <span className="hidden md:inline">当前 Agent:</span>
               <span className="font-medium truncate max-w-[160px] md:max-w-none">

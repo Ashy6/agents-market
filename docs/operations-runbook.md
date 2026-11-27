@@ -11,7 +11,7 @@ npm run smoke:production
 Worker 已启用 Cloudflare Observability、源码映射和结构化日志。重点关注：
 
 - `http.request`：HTTP 5xx 或耗时超过 3 秒的请求，包含 requestId、路径、状态码与耗时。
-- `scheduled.maintenance`：定时执行器和限流记录清理结果。
+- `scheduled.maintenance`：卡死节点恢复、死信升级、定时执行器和限流记录清理结果。
 - `scheduled.maintenance.failed`：定时任务失败，需要立即检查 Worker Logs / Issues。
 
 ## D1 备份与时间点恢复
@@ -48,6 +48,11 @@ npx wrangler d1 time-travel restore agents-market --remote --bookmark=<bookmark>
 4. 部署 Pages，确认 `_headers` 生效。
 5. 运行 `npm run smoke:production`。
 6. 在隔离项目验证群聊历史、`@all` 顺序、工作流版本和预算预留释放。
+7. 检查 `recovery.scanned / recovered / deadLettered`；正常无卡死时均为 0。
+
+## 工作流卡死与死信
+
+定时维护每分钟先处理过期执行锁，再领取新任务。单个节点前两次租约过期会自动重新排队；第三次会停止自动重试并进入死信。甲方可以在工作台故障恢复中心选择节点重试、人工完成或重新审查。若需要从更早步骤重新开始，应先暂停活动运行，再使用“派生重启”；系统会创建新运行，不会改写原审计记录。
 
 ## 上游模型故障
 

@@ -18,6 +18,8 @@
 
   html, body, #root { height: 100%; }
 
+  html { min-width: 320px; }
+
   body {
     margin: 0;
     color: var(--am-ink);
@@ -84,4 +86,30 @@
   }
 
   .am-scrollbar { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+
+  .am-alert-error {
+    @apply flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 shadow-sm;
+  }
+
+  .am-empty {
+    @apply rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-center text-sm;
+  }
+
+  .am-empty-icon {
+    @apply mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-white text-lg text-slate-500 shadow-sm ring-1 ring-slate-200;
+  }
+
+  .am-skeleton {
+    @apply animate-pulse rounded-xl bg-gradient-to-r from-slate-100 via-slate-200 to-slate-100;
+    background-size: 200% 100%;
+  }
+
+  @media (max-width: 640px) {
+    .am-button { @apply min-h-11; }
+    .am-input { @apply min-h-11; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+  }
 }

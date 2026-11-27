@@ -223,7 +223,9 @@ export async function listRoomWorkflowRuns(
   const result = await env.DB.prepare(
     `SELECT wr.id, definition.name, wr.status,
             COALESCE(wr.control_state, 'active') AS controlState,
-            wr.progress, wr.created_at AS createdAt, wr.updated_at AS updatedAt
+            wr.progress, wr.parent_run_id AS parentRunId,
+            wr.restarted_from_node_key AS restartedFromNodeKey,
+            wr.created_at AS createdAt, wr.updated_at AS updatedAt
        FROM workflow_runs wr
        JOIN workflow_revisions revision ON revision.id = wr.workflow_revision_id
        JOIN workflow_definitions definition ON definition.id = revision.workflow_id
@@ -384,6 +386,9 @@ export async function createWorkflowRun(
           weight: node.weight,
           ...(node.maxReviewRounds ? { maxReviewRounds: node.maxReviewRounds } : {}),
           ...(node.optional ? { optional: true } : {}),
+          ...(node.tokenBudget ? { tokenBudget: node.tokenBudget } : {}),
+          ...(node.costBudgetUsd ? { costBudgetUsd: node.costBudgetUsd } : {}),
+          ...(node.position ? { position: { ...node.position } } : {}),
           ...(node.condition ? { condition: { ...node.condition } } : {}),
         })),
       };
@@ -632,9 +637,20 @@ export async function retryAutomaticReview(
     errorCode = parsed.code ?? "";
     round = Number.isInteger(parsed.round) ? Number(parsed.round) : 0;
   } catch { /* invalid error is not retryable */ }
-  if (node.status !== "blocked" || errorCode !== "automatic_review_failed") {
+  if (node.status !== "blocked" || !["automatic_review_failed", "stuck_node_dead_letter"].includes(errorCode)) {
     return response({ error: "Only automatically failed review nodes can be retried" }, 409);
   }
+  if (round < 1) {
+    const latestRequest = await env.DB.prepare(
+      `SELECT CAST(json_extract(payload_json, '$.round') AS INTEGER) AS round
+         FROM workflow_events
+        WHERE workflow_run_id = ?1 AND event_type IN ('review.requested', 'review.retry-requested')
+          AND json_extract(payload_json, '$.nodeKey') = ?2
+        ORDER BY sequence_no DESC LIMIT 1`,
+    ).bind(runId, node.nodeKey).first<{ round: number | null }>();
+    round = Number(latestRequest?.round ?? 0);
+  }
+  if (round < 1) return response({ error: "Review round context is missing" }, 409);
   const now = new Date().toISOString();
   const updated = await env.DB.prepare(
     `UPDATE node_runs SET status = 'reviewing', error_json = NULL,
@@ -651,6 +667,10 @@ export async function retryAutomaticReview(
     crypto.randomUUID(), runId, auth.userId,
     JSON.stringify({ nodeKey: node.nodeKey, round }), now,
   ).run();
+  await env.DB.prepare(
+    `UPDATE workflow_dead_letters SET status = 'resolved', resolved_at = ?1,
+            resolution_json = ?2 WHERE node_run_id = ?3 AND status = 'open'`,
+  ).bind(now, JSON.stringify({ action: "retry-review", actorId: auth.userId, round }), nodeRunId).run();
   return response({ accepted: true, nodeRunId, status: "reviewing" }, 202);
 }
 
@@ -663,6 +683,7 @@ export async function getWorkflowRun(
   const run = await env.DB.prepare(
     `SELECT wr.id, wr.status, COALESCE(wr.control_state, 'active') AS controlState,
             wr.progress, wr.room_id AS roomId,
+            wr.parent_run_id AS parentRunId, wr.restarted_from_node_key AS restartedFromNodeKey,
             revision.graph_json AS graphJson,
             wr.created_at AS createdAt, wr.updated_at AS updatedAt
        FROM workflow_runs wr
@@ -672,6 +693,7 @@ export async function getWorkflowRun(
       WHERE wr.id = ?1 AND p.organization_id = ?2`,
   ).bind(runId, auth.organizationId).first<{
     id: string; status: string; controlState: string; progress: number; roomId: string;
+    parentRunId: string | null; restartedFromNodeKey: string | null;
     graphJson: string; createdAt: string; updatedAt: string;
   }>();
   if (!run) return response({ error: "Workflow run not found" }, 404);
@@ -681,6 +703,7 @@ export async function getWorkflowRun(
               node_runs.status, node_runs.progress, node_runs.version,
               node_runs.output_json AS outputJson, node_runs.error_json AS errorJson,
               node_runs.lease_owner AS leaseOwner, node_runs.lease_expires_at AS leaseExpiresAt,
+              COALESCE(node_runs.recovery_count, 0) AS recoveryCount,
               assignment.agent_id AS assignedAgentId, assignment.agent_role AS agentRole,
               node_runs.started_at AS startedAt, node_runs.completed_at AS completedAt,
               node_runs.updated_at AS updatedAt

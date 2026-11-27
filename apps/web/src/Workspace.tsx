@@ -55,12 +55,13 @@ type RecoveryIssue = {
   nodeKind: string | null
   attempt: number
   status: string
-  issue: 'failed' | 'expired_lease' | 'review_failure'
+  issue: 'failed' | 'expired_lease' | 'review_failure' | 'dead_letter'
   optional: boolean
   errorCode: string | null
   errorMessage: string | null
   leaseOwner: string | null
   leaseExpiresAt: string | null
+  recoveryCount?: number
 }
 type ExecutionAudit = {
   summary: {
@@ -116,6 +117,12 @@ type ChatMessage = {
   createdAt: string
 }
 type RoomEvent = { type: string; [key: string]: unknown }
+
+async function readApiJson<T>(response: Response, fallbackMessage: string): Promise<T> {
+  const body = await response.json().catch(() => null) as (T & { error?: string }) | null
+  if (!response.ok || !body) throw new Error(body?.error || fallbackMessage)
+  return body
+}
 
 function appendUniqueMessage(current: ChatMessage[], message: ChatMessage): ChatMessage[] {
   return current.some((item) => item.id === message.id) ? current : [...current, message]
@@ -195,6 +202,8 @@ export default function Workspace() {
   const [planningTeam, setPlanningTeam] = useState(false)
   const [socketStatus, setSocketStatus] = useState<'disconnected' | 'connecting' | 'open' | 'error'>('disconnected')
   const [socketRetryNonce, setSocketRetryNonce] = useState(0)
+  const [mobilePane, setMobilePane] = useState<'chat' | 'workflow'>('chat')
+  const [restartNodeKey, setRestartNodeKey] = useState('')
   const socketRef = useRef<WebSocket | null>(null)
 
   const runByKey = useMemo(() => new Map(nodeRuns.map((node) => [node.nodeKey, node])), [nodeRuns])
@@ -208,21 +217,20 @@ export default function Workspace() {
 
   const loadProjects = async () => {
     const response = await authFetch(`${apiBase}/projects`)
-    if (!response.ok) return
-    const data = await response.json() as { items: Project[] }
+    const data = await readApiJson<{ items: Project[] }>(response, '无法加载项目列表')
     setProjects(data.items)
     setProjectId((current) => current || data.items[0]?.id || '')
   }
 
   useEffect(() => {
     void Promise.all([
-      authFetch(`${apiBase}/agents`).then((response) => response.json()).then((data: { items: Agent[] }) => {
+      authFetch(`${apiBase}/agents`).then((response) => readApiJson<{ items: Agent[] }>(response, '无法加载 Agent 列表')).then((data) => {
         setAgents(data.items)
         setSelectedAgents(data.items.slice(0, 3).map((agent) => agent.id))
         setBudgetAgentId((current) => current || data.items[0]?.id || '')
       }),
-      authFetch(`${apiBase}/workflow-templates/software-development`).then((response) => response.json())
-        .then((data: { workflow: WorkflowGraph }) => {
+      authFetch(`${apiBase}/workflow-templates/software-development`).then((response) => readApiJson<{ workflow: WorkflowGraph }>(response, '无法加载工作流模板'))
+        .then((data) => {
           setWorkflowTemplate(data.workflow)
           setWorkflowNodes(data.workflow.nodes)
         }),
@@ -480,7 +488,10 @@ export default function Workspace() {
         ...run, status: data.run.status, controlState: data.run.controlState, progress: data.run.progress,
       } : run))
       setNodeRuns(data.nodes)
-      if (data.workflow) setWorkflowNodes(data.workflow.nodes)
+      if (data.workflow) {
+        setWorkflowNodes(data.workflow.nodes)
+        setRestartNodeKey((current) => data.workflow!.nodes.some((node) => node.key === current) ? current : data.workflow!.nodes[0]?.key || '')
+      }
       if (artifactResponse.ok) {
         const artifactData = await artifactResponse.json() as { items: Artifact[] }
         setArtifacts(artifactData.items)
@@ -874,6 +885,35 @@ export default function Workspace() {
     setNodeRuns((current) => current.map((node) => node.id === nodeRunId ? { ...node, status: 'reviewing', errorJson: null } : node))
   }
 
+  const restartFromNode = async () => {
+    if (!workflowRunId || !restartNodeKey) return
+    const node = workflowNodes.find((item) => item.key === restartNodeKey)
+    if (!window.confirm(`将创建一个新的运行，保留该节点之前已完成的产出，并从“${node?.name || restartNodeKey}”及其下游重新执行。继续吗？`)) return
+    setError('')
+    const response = await authFetch(`${apiBase}/workflow-runs/${workflowRunId}/restart-from-node`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeKey: restartNodeKey }),
+    })
+    const data = await response.json().catch(() => null) as { error?: string; runId?: string; progress?: number } | null
+    if (!response.ok || !data?.runId) return setError(data?.error || '从指定节点重启失败')
+    const newRun: WorkflowRunSummary = {
+      id: data.runId,
+      name: `${workflowTemplate?.name || '工作流'} · 从 ${node?.name || restartNodeKey} 重启`,
+      status: 'queued',
+      controlState: 'active',
+      progress: data.progress || 0,
+      createdAt: new Date().toISOString(),
+    }
+    setWorkflowRuns((current) => [newRun, ...current])
+    setWorkflowRunId(data.runId)
+    setWorkflowStatus('queued')
+    setWorkflowControlState('active')
+    setWorkflowProgress(data.progress || 0)
+    setRecoveryIssues([])
+    setMobilePane('workflow')
+  }
+
   const downloadArtifact = async (artifact: Artifact) => {
     const response = await authFetch(`${apiBase}${artifact.downloadPath}`)
     if (!response.ok) return setError('下载制品失败')
@@ -916,7 +956,7 @@ export default function Workspace() {
       {error && <div role="alert" className="mx-3 mt-3 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800 sm:mx-5"><span>{error}</span><button onClick={() => setError('')} className="ml-4 font-bold text-red-500" aria-label="关闭错误">×</button></div>}
       <div className="border-b border-slate-200/80 bg-white/65 px-3 py-3 backdrop-blur-sm sm:px-5">
         <div className="mx-auto grid max-w-[1800px] gap-3 xl:grid-cols-[1fr_1fr_1.4fr]">
-          <div className="flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+          <div className="flex min-w-0 flex-col items-stretch gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm sm:flex-row sm:items-center">
             <span className="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-semibold text-slate-500 sm:block">项目</span>
             <select aria-label="选择项目" value={projectId} onChange={(event) => setProjectId(event.target.value)} className="am-input min-w-0 flex-1 py-1.5">
               <option value="">选择项目</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
@@ -924,7 +964,7 @@ export default function Workspace() {
             <input aria-label="新项目名称" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="新项目名称" className="am-input min-w-0 flex-1 py-1.5" />
             <button onClick={() => void createNewProject()} disabled={!projectName.trim()} className="am-button-secondary shrink-0 px-3 py-1.5">新建</button>
           </div>
-          <div className="flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+          <div className="flex min-w-0 flex-col items-stretch gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm sm:flex-row sm:items-center">
             <span className="hidden rounded-lg bg-blue-50 px-2 py-1.5 text-xs font-semibold text-blue-600 sm:block">群聊</span>
             <select aria-label="选择群聊" value={roomId} onChange={(event) => setRoomId(event.target.value)} className="am-input min-w-0 flex-1 py-1.5">
               <option value="">选择群聊</option>{rooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
@@ -941,8 +981,12 @@ export default function Workspace() {
         </div>
       </div>
       {teamPlanStatus && <div className="border-b border-violet-100 bg-violet-50/90 px-5 py-2 text-sm text-violet-800">✦ {teamPlanStatus}</div>}
+      <div className="grid grid-cols-2 border-b border-slate-200 bg-white p-2 lg:hidden" role="tablist" aria-label="工作台视图">
+        <button type="button" role="tab" aria-selected={mobilePane === 'chat'} onClick={() => setMobilePane('chat')} className={`rounded-xl px-3 py-2 text-sm font-semibold ${mobilePane === 'chat' ? 'bg-teal-700 text-white' : 'text-slate-600'}`}>群聊与团队</button>
+        <button type="button" role="tab" aria-selected={mobilePane === 'workflow'} onClick={() => setMobilePane('workflow')} className={`rounded-xl px-3 py-2 text-sm font-semibold ${mobilePane === 'workflow' ? 'bg-teal-700 text-white' : 'text-slate-600'}`}>工作流 · {workflowProgress}%</button>
+      </div>
       <div className="grid grid-cols-1 gap-px bg-slate-200/80 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(360px,40%)_minmax(0,60%)]">
-        <section className="flex min-h-[560px] flex-col bg-white/95 lg:min-h-0">
+        <section className={`${mobilePane === 'chat' ? 'flex' : 'hidden'} min-h-[calc(100dvh-12rem)] flex-col bg-white/95 lg:flex lg:min-h-0`}>
           <div className="border-b border-slate-200 p-4">
             <div className="flex items-center justify-between gap-3"><div><div className="am-eyebrow">COLLABORATION ROOM</div><div className="mt-1 font-semibold">群聊与团队</div></div><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">{selectedAgents.length} 位 · {Object.keys(selectedCategoryCounts).length} 类</span></div>
             <div className="mt-2 flex flex-wrap gap-1.5">{Object.entries(selectedCategoryCounts).map(([category, count]) => <span key={category} className="rounded-full bg-slate-100 px-2 py-1 text-[11px] text-slate-600">{category} {count}</span>)}</div>
@@ -991,7 +1035,7 @@ export default function Workspace() {
           </div>
           <div className="flex items-center border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500"><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${socketStatus === 'open' ? 'bg-emerald-500' : socketStatus === 'error' ? 'bg-blue-500' : 'bg-amber-400'}`} />群聊连接：{socketStatus === 'open' ? '实时模式' : socketStatus === 'error' ? '兼容轮询模式' : socketStatus === 'connecting' ? '连接中' : '未连接'}{roomId && socketStatus !== 'open' && <button onClick={() => setSocketRetryNonce((value) => value + 1)} className="ml-auto rounded px-2 py-0.5 text-blue-700 hover:bg-blue-50">重新连接</button>}</div>
         </section>
-        <section className="am-scrollbar min-h-[500px] overflow-auto bg-slate-50/80 p-4 sm:p-5 lg:min-h-0">
+        <section className={`${mobilePane === 'workflow' ? 'block' : 'hidden'} am-scrollbar min-h-[calc(100dvh-12rem)] overflow-auto bg-slate-50/80 p-3 sm:p-5 lg:block lg:min-h-0`}>
           <div className="am-card sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-3 p-3.5 backdrop-blur">
             <div><div className="am-eyebrow">ORCHESTRATION</div><h2 className="mt-0.5 font-semibold">工作流流水线</h2></div>
             <div className="h-2 min-w-32 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500" style={{ width: `${workflowProgress}%` }} /></div>
@@ -1003,6 +1047,12 @@ export default function Workspace() {
             {workflowRunId && !['succeeded', 'cancelled'].includes(workflowStatus) && <div className="flex gap-1.5">
               {workflowControlState === 'active' ? <button onClick={() => void controlWorkflow('pause')} className="am-button-secondary px-2.5 py-1 text-xs">暂停</button> : workflowControlState === 'paused' ? <button onClick={() => void controlWorkflow('resume')} className="am-button-primary px-2.5 py-1 text-xs">继续</button> : null}
               <button onClick={() => void controlWorkflow('cancel')} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100">取消</button>
+            </div>}
+            {workflowRunId && (workflowControlState === 'paused' || ['failed', 'cancelled', 'succeeded'].includes(workflowStatus)) && <div className="flex min-w-0 items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 p-1.5">
+              <select aria-label="选择重启节点" value={restartNodeKey} onChange={(event) => setRestartNodeKey(event.target.value)} className="am-input min-w-0 max-w-52 py-1 text-xs">
+                {workflowNodes.map((node) => <option key={node.key} value={node.key}>从 {node.name} 开始</option>)}
+              </select>
+              <button onClick={() => void restartFromNode()} disabled={!restartNodeKey} className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40">派生重启</button>
             </div>}
           </div>
           {projectId && <div className="am-card mb-4 p-4">
@@ -1080,15 +1130,15 @@ export default function Workspace() {
               {recoveryIssues.map((issue) => <div key={issue.id} className="rounded-xl border border-amber-200 bg-white p-3 shadow-sm">
                 <div className="flex items-start gap-2">
                   <div className="min-w-0 flex-1"><div className="font-medium text-slate-900">{issue.nodeName}</div><div className="mt-0.5 text-[10px] text-slate-500">{issue.nodeKey} · 第 {issue.attempt} 次 · {issue.status}</div></div>
-                  <span className="rounded-full bg-red-50 px-2 py-1 text-[10px] font-medium text-red-700">{issue.issue === 'expired_lease' ? '执行锁过期' : issue.issue === 'review_failure' ? '自动审查失败' : '节点失败'}</span>
+                  <span className="rounded-full bg-red-50 px-2 py-1 text-[10px] font-medium text-red-700">{issue.issue === 'expired_lease' ? '执行锁过期' : issue.issue === 'review_failure' ? '自动审查失败' : issue.issue === 'dead_letter' ? '死信任务' : '节点失败'}</span>
                 </div>
                 {(issue.errorCode || issue.errorMessage) && <div className="mt-2 rounded-lg bg-red-50 px-2.5 py-2 text-xs text-red-700">{issue.errorCode && <span className="font-semibold">{issue.errorCode}：</span>}{issue.errorMessage || '未提供错误详情'}</div>}
                 {issue.issue === 'expired_lease' && <div className="mt-2 text-xs text-slate-500">原执行者：{issue.leaseOwner || '未知'} · 到期：{issue.leaseExpiresAt ? new Date(issue.leaseExpiresAt).toLocaleString() : '未知'}</div>}
                 {(issue.nodeKind === 'task' || issue.nodeKind === 'merge') && issue.issue !== 'expired_lease' && <textarea aria-label={`${issue.nodeName} 人工产出`} value={recoveryDrafts[issue.id] || ''} onChange={(event) => setRecoveryDrafts((current) => ({ ...current, [issue.id]: event.target.value }))} placeholder="填写人工产出；支持普通文本或 JSON" className="am-input mt-2 min-h-20 w-full resize-y text-xs" />}
                 <div className="mt-2 flex flex-wrap justify-end gap-2">
                   {issue.issue === 'expired_lease' && <button onClick={() => void releaseExpiredLease(issue)} className="am-button-secondary px-3 py-1.5 text-xs">释放过期锁并重新排队</button>}
-                  {issue.issue === 'failed' && (issue.nodeKind === 'task' || issue.nodeKind === 'merge') && <button onClick={() => { const node = nodeRuns.find((item) => item.id === issue.id); if (node) void retryNode(node) }} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700">重新执行</button>}
-                  {issue.issue === 'review_failure' && <button onClick={() => void retryReview(issue.id)} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700">重新启动审查</button>}
+                  {(issue.issue === 'failed' || issue.issue === 'dead_letter') && (issue.nodeKind === 'task' || issue.nodeKind === 'merge') && <button onClick={() => { const node = nodeRuns.find((item) => item.id === issue.id); if (node) void retryNode(node) }} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700">{issue.issue === 'dead_letter' ? '解决死信并重试' : '重新执行'}</button>}
+                  {(issue.issue === 'review_failure' || (issue.issue === 'dead_letter' && issue.nodeKind === 'review')) && <button onClick={() => void retryReview(issue.id)} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700">{issue.issue === 'dead_letter' ? '解决死信并重启审查' : '重新启动审查'}</button>}
                   {(issue.nodeKind === 'task' || issue.nodeKind === 'merge') && issue.issue !== 'expired_lease' && <button disabled={workflowControlState !== 'active'} onClick={() => void manuallyComplete(issue, 'complete')} className="am-button-primary px-3 py-1.5 text-xs disabled:opacity-40">提交人工产出并继续</button>}
                   {issue.optional && issue.issue !== 'expired_lease' && <button disabled={workflowControlState !== 'active'} onClick={() => void manuallyComplete(issue, 'skip')} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40">跳过非关键节点</button>}
                 </div>

@@ -79,6 +79,14 @@ describe("software development workflow", () => {
     expect(() => validateWorkflowGraph(optional)).toThrow("optional must be boolean");
   });
 
+  test("validates persisted canvas positions", () => {
+    const positioned = structuredClone(SOFTWARE_DEVELOPMENT_WORKFLOW);
+    positioned.nodes[0].position = { x: 120, y: 80 };
+    expect(() => validateWorkflowGraph(positioned)).not.toThrow();
+    positioned.nodes[0].position = { x: -1, y: 80 };
+    expect(() => validateWorkflowGraph(positioned)).toThrow("position");
+  });
+
   test("validates and evaluates ancestor output conditions", () => {
     const conditional = structuredClone(SOFTWARE_DEVELOPMENT_WORKFLOW);
     conditional.nodes.find((node) => node.key === "frontend")!.condition = {

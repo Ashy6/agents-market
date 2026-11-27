@@ -16,7 +16,7 @@
 
 ## 项目、工作流与 Agent 预算
 
-以下接口使用用户的 OIDC access token；仅组织 Owner/Admin 可以修改，同组织成员可以读取：
+以下接口按组织与角色校验；当前单用户版本由 Worker 注入固定 Owner 身份，仅 Owner/Admin 可以修改，同组织成员可以读取：
 
 - `GET /projects/{projectId}/budget`
 - `PUT /projects/{projectId}/budget`
@@ -77,7 +77,7 @@ Agent 预算请求额外包含 `concurrencyLimit`（1–100）。Agent 用量按
 }
 ```
 
-节点类型为 `task | approval | review | merge`。没有相互依赖且处于同一拓扑层的节点会并行执行；下一层必须等待全部依赖成功。审批或审查节点至少要配置一个上游打回目标，多个目标中默认选择拓扑上最近的节点返工。当前 MVP 最多 30 个节点，不支持环路。节点可选配置 `condition`：来源必须是祖先节点，运算符支持 `equals | not_equals | exists | not_exists`；条件不满足会记录 `node.skipped` 并释放下游依赖。
+节点类型为 `task | approval | review | merge`。没有相互依赖且处于同一拓扑层的节点会并行执行；下一层必须等待全部依赖成功。审批或审查节点至少要配置一个上游打回目标，多个目标中默认选择拓扑上最近的节点返工。当前 MVP 最多 30 个节点，不支持环路。节点可选配置 `position: { x, y }` 持久化画布坐标，以及 `condition`：来源必须是祖先节点，运算符支持 `equals | not_equals | exists | not_exists`；条件不满足会记录 `node.skipped` 并释放下游依赖。
 
 ## 工作流运行控制与恢复
 
@@ -86,7 +86,8 @@ Agent 预算请求额外包含 `concurrencyLimit`（1–100）。Agent 用量按
 - `POST /workflow-runs/{runId}/control`，请求 `{ "action": "pause|resume|cancel" }`。
 - `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/retry`：为失败的 task/merge 创建新 attempt。
 - `PUT /workflow-runs/{runId}/nodes/{nodeKey}/assignment`，请求 `{ "agentId": "..." }`。
-- `GET /workflow-runs/{runId}/recovery`：列出失败节点、过期执行锁和自动审查失败。
+- `GET /workflow-runs/{runId}/recovery`：列出失败节点、过期执行锁、自动审查失败和死信。
+- `POST /workflow-runs/{runId}/restart-from-node`，请求 `{ "nodeKey": "frontend" }`：保留安全的已完成上游，创建从指定节点及其下游重新执行的派生运行。
 - `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/release-lease`：释放已过期租约并重新排队。
 - `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/manual-complete`：提交人工产出；仅显式 `optional` 节点支持 `action=skip`。
 
@@ -95,6 +96,8 @@ Agent 预算请求额外包含 `concurrencyLimit`（1–100）。Agent 用量按
 改派仅允许目标群聊中的活跃 Agent，节点存在未过期租约时返回 `409`，避免负责人变化后旧 Agent 仍提交结果。运行详情的 `run.controlState` 为 `active | paused | cancelled`。
 
 人工完成仍通过 Cloudflare Workflow 当前等待的 `node.completed:*` 事件推进，不会直接放行后续依赖。跳过动作只允许工作流定义中明确标记 `optional: true` 的 task/merge 节点。
+
+定时维护对过期租约最多自动恢复两次，第三次写入 `workflow_dead_letters`。重新执行、人工完成或重新审查会把对应死信标记为已解决，但不会删除审计记录。
 
 ## 统一约定
 
@@ -106,11 +109,11 @@ Agent 预算请求额外包含 `concurrencyLimit`（1–100）。Agent 用量按
 
 线上（当前部署）：
 
-- `https://market-api.rowlandw3ai.shop/api`
+- `https://api.market.twin-ai.online/api`
 
 你给到的“完整 Chat 接口地址”为：
 
-- `https://market-api.rowlandw3ai.shop/api/chat`
+- `https://api.market.twin-ai.online/api/chat`
 
 兼容性说明：
 
@@ -122,7 +125,7 @@ Agent 预算请求额外包含 `concurrencyLimit`（1–100）。Agent 用量按
 
 ### 身份认证
 
-除健康检查、模型目录和公开 Agent 列表外，业务接口使用 `Authorization: Bearer <OIDC access token>`。生产环境验证 issuer、audience、签名和过期时间，并从签名 claim 派生用户、组织和角色。
+当前生产环境使用固定 Owner 身份，不要求终端用户提供登录令牌。OIDC 验证代码仅保留为历史兼容能力，不属于当前产品范围。
 
 ## 主 Agent 组队与群成员
 

@@ -1,5 +1,7 @@
 # 身份认证与令牌边界
 
+> 历史设计文档：当前产品固定使用单 Owner 身份，按产品决定不实施 OIDC、多账户和多租户。以下内容仅保留供未来重新评估时参考，不属于当前开发计划。
+
 MVP 的 Auth0 单用户实施步骤见 [auth0-mvp-setup.md](./auth0-mvp-setup.md)。MVP 不提供组织 claim 时，登录用户进入由 `issuer + subject` 派生的个人空间并成为 Owner；这不是关闭认证，Worker 仍会完整验证签名、Issuer、Audience 和过期时间。
 
 ## 用户认证：OIDC Authorization Code + PKCE

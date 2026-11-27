@@ -22,6 +22,7 @@ export type WorkflowNodeDefinition = {
   optional?: boolean;
   tokenBudget?: number;
   costBudgetUsd?: number;
+  position?: { x: number; y: number };
   condition?: WorkflowCondition;
 };
 
@@ -110,6 +111,13 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     if (node.costBudgetUsd !== undefined &&
       (typeof node.costBudgetUsd !== "number" || !Number.isFinite(node.costBudgetUsd) || node.costBudgetUsd <= 0 || node.costBudgetUsd > 10000)) {
       throw new Error(`Node ${node.key} costBudgetUsd must be greater than 0 and at most 10000`);
+    }
+    if (node.position !== undefined && (
+      !node.position || typeof node.position !== "object" ||
+      typeof node.position.x !== "number" || !Number.isFinite(node.position.x) || node.position.x < 0 || node.position.x > 5000 ||
+      typeof node.position.y !== "number" || !Number.isFinite(node.position.y) || node.position.y < 0 || node.position.y > 5000
+    )) {
+      throw new Error(`Node ${node.key} position must contain finite x/y coordinates from 0 to 5000`);
     }
     if (node.condition !== undefined) {
       if (!node.condition || typeof node.condition !== "object") throw new Error(`Node ${node.key} condition must be an object`);

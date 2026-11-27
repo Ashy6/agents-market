@@ -1,3 +1,5 @@
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+
 export type WorkflowNodeKind = 'task' | 'approval' | 'review' | 'merge'
 export type WorkflowConditionOperator = 'equals' | 'not_equals' | 'exists' | 'not_exists'
 
@@ -14,6 +16,7 @@ export type WorkflowNode = {
   optional?: boolean
   tokenBudget?: number
   costBudgetUsd?: number
+  position?: { x: number; y: number }
   condition?: {
     sourceNodeKey: string
     path?: string
@@ -36,6 +39,11 @@ const kindLabels: Record<WorkflowNodeKind, string> = {
   merge: '汇聚/联调',
 }
 
+const NODE_WIDTH = 184
+const NODE_HEIGHT = 72
+const CANVAS_MIN_WIDTH = 980
+const CANVAS_MIN_HEIGHT = 440
+
 function buildLevels(nodes: WorkflowNode[]): WorkflowNode[][] {
   const completed = new Set<string>()
   const remaining = new Set(nodes.map((node) => node.key))
@@ -49,10 +57,61 @@ function buildLevels(nodes: WorkflowNode[]): WorkflowNode[][] {
   return levels
 }
 
+function autoLayout(nodes: WorkflowNode[]): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>()
+  buildLevels(nodes).forEach((level, levelIndex) => {
+    level.forEach((node, laneIndex) => positions.set(node.key, {
+      x: 36 + levelIndex * 224,
+      y: 44 + laneIndex * 108,
+    }))
+  })
+  return positions
+}
+
 export default function WorkflowEditor({ nodes, onChange, onReset, disabled = false }: Props) {
   const levels = buildLevels(nodes)
+  const fallbackPositions = autoLayout(nodes)
+  const canvasRef = useRef<HTMLDivElement>(null)
+  const dragRef = useRef<{ key: string; pointerId: number; offsetX: number; offsetY: number } | null>(null)
+  const [selectedKey, setSelectedKey] = useState(nodes[0]?.key || '')
+  const positionFor = (node: WorkflowNode) => node.position || fallbackPositions.get(node.key) || { x: 36, y: 44 }
+  const canvasWidth = Math.max(CANVAS_MIN_WIDTH, ...nodes.map((node) => positionFor(node).x + NODE_WIDTH + 48))
+  const canvasHeight = Math.max(CANVAS_MIN_HEIGHT, ...nodes.map((node) => positionFor(node).y + NODE_HEIGHT + 48))
   const update = (key: string, patch: Partial<WorkflowNode>) => {
     onChange(nodes.map((node) => node.key === key ? { ...node, ...patch } : node))
+  }
+
+  const arrangeNodes = () => {
+    const positions = autoLayout(nodes)
+    onChange(nodes.map((node) => ({ ...node, position: positions.get(node.key) })))
+  }
+
+  const beginDrag = (event: ReactPointerEvent<HTMLButtonElement>, node: WorkflowNode) => {
+    if (disabled || !canvasRef.current) return
+    const rect = canvasRef.current.getBoundingClientRect()
+    const position = positionFor(node)
+    dragRef.current = {
+      key: node.key,
+      pointerId: event.pointerId,
+      offsetX: event.clientX - rect.left - position.x,
+      offsetY: event.clientY - rect.top - position.y,
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setSelectedKey(node.key)
+  }
+
+  const moveDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !canvasRef.current) return
+    const rect = canvasRef.current.getBoundingClientRect()
+    update(drag.key, { position: {
+      x: Math.round(Math.max(12, Math.min(4800, event.clientX - rect.left - drag.offsetX)) / 8) * 8,
+      y: Math.round(Math.max(12, Math.min(4800, event.clientY - rect.top - drag.offsetY)) / 8) * 8,
+    } })
+  }
+
+  const endDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null
   }
 
   const toggleReference = (key: string, field: 'dependencies' | 'rollbackTargets', target: string) => {
@@ -102,23 +161,62 @@ export default function WorkflowEditor({ nodes, onChange, onReset, disabled = fa
       <div><div className="am-eyebrow">WORKFLOW DESIGNER</div><h3 className="mt-1 font-medium">可视化工作流编辑器</h3></div>
       <span className="rounded-full bg-violet-50 px-2.5 py-1 text-xs text-violet-700">{nodes.length} 个节点 · 依赖相同的节点自动并行</span>
       <div className="ml-auto flex gap-2">
+        <button type="button" onClick={arrangeNodes} disabled={disabled} className="am-button-secondary px-3 py-1.5 text-xs">自动排列</button>
         <button type="button" onClick={onReset} disabled={disabled} className="am-button-secondary px-3 py-1.5 text-xs">恢复软件开发模板</button>
         <button type="button" onClick={addNode} disabled={disabled || nodes.length >= 30} className="am-button-primary px-3 py-1.5 text-xs">＋ 添加节点</button>
       </div>
     </div>
     {disabled && <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">工作流启动后版本已冻结。新运行可以继续编辑新版本。</div>}
-    <div className="am-scrollbar mt-3 overflow-x-auto rounded-xl border border-slate-200 bg-gradient-to-r from-slate-50 to-white p-3" aria-label="工作流流程图">
-      <div className="flex min-w-max items-stretch gap-2">
-        {levels.map((level, levelIndex) => <div key={levelIndex} className="flex items-center gap-2">
-          {levelIndex > 0 && <div className="flex items-center text-lg text-slate-300" aria-hidden="true">→</div>}
-          <div className="min-w-44 space-y-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">阶段 {levelIndex + 1}{level.length > 1 ? ' · 并行' : ''}</div>
-            {level.map((node) => <div key={node.key} className={`rounded-lg border px-2.5 py-2 text-xs ${node.kind === 'approval' ? 'border-amber-200 bg-amber-50 text-amber-900' : node.kind === 'review' ? 'border-violet-200 bg-violet-50 text-violet-900' : node.kind === 'merge' ? 'border-blue-200 bg-blue-50 text-blue-900' : 'border-teal-200 bg-teal-50 text-teal-900'}`}>
-              <div className="font-medium">{node.name}</div>
-              <div className="mt-0.5 text-[10px] opacity-70">{kindLabels[node.kind]}{node.parallelGroup ? ` · ${node.parallelGroup}` : ''}</div>
-            </div>)}
-          </div>
-        </div>)}
+    <div className="am-scrollbar mt-3 overflow-auto rounded-xl border border-slate-200 bg-slate-100/80" aria-label="工作流自由拖拽画布">
+      <div className="sticky left-0 top-0 z-20 flex w-fit items-center gap-2 rounded-br-xl bg-slate-900/90 px-3 py-2 text-[10px] text-white backdrop-blur">
+        <span>自由画布</span><span className="text-slate-300">拖动节点调整位置 · 箭头表示依赖 · 自动吸附 8px 网格</span>
+      </div>
+      <div ref={canvasRef} className="relative bg-[radial-gradient(circle,_#cbd5e1_1px,_transparent_1px)] [background-size:20px_20px]" style={{ width: canvasWidth, height: canvasHeight }}>
+        <svg className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+          <defs><marker id="workflow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8" /></marker></defs>
+          {nodes.flatMap((node) => node.dependencies.map((dependency) => {
+            const source = nodes.find((candidate) => candidate.key === dependency)
+            if (!source) return null
+            const from = positionFor(source)
+            const to = positionFor(node)
+            const startX = from.x + NODE_WIDTH
+            const startY = from.y + NODE_HEIGHT / 2
+            const endX = to.x
+            const endY = to.y + NODE_HEIGHT / 2
+            const bend = Math.max(36, Math.abs(endX - startX) / 2)
+            return <path key={`${dependency}:${node.key}`} d={`M ${startX} ${startY} C ${startX + bend} ${startY}, ${endX - bend} ${endY}, ${endX} ${endY}`} fill="none" stroke="#94a3b8" strokeWidth="2" markerEnd="url(#workflow-arrow)" />
+          }))}
+        </svg>
+        {nodes.map((node) => {
+          const position = positionFor(node)
+          const palette = node.kind === 'approval' ? 'border-amber-300 bg-amber-50 text-amber-950' : node.kind === 'review' ? 'border-violet-300 bg-violet-50 text-violet-950' : node.kind === 'merge' ? 'border-blue-300 bg-blue-50 text-blue-950' : 'border-teal-300 bg-teal-50 text-teal-950'
+          return <button
+            key={node.key}
+            type="button"
+            aria-label={`移动节点 ${node.name}`}
+            disabled={disabled}
+            onPointerDown={(event) => beginDrag(event, node)}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onClick={() => setSelectedKey(node.key)}
+            onKeyDown={(event) => {
+              if (disabled || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+              event.preventDefault()
+              const delta = event.shiftKey ? 32 : 8
+              update(node.key, { position: {
+                x: Math.max(0, position.x + (event.key === 'ArrowLeft' ? -delta : event.key === 'ArrowRight' ? delta : 0)),
+                y: Math.max(0, position.y + (event.key === 'ArrowUp' ? -delta : event.key === 'ArrowDown' ? delta : 0)),
+              } })
+            }}
+            className={`absolute touch-none rounded-xl border p-3 text-left shadow-md transition focus:z-10 ${palette} ${selectedKey === node.key ? 'ring-4 ring-teal-400/30' : ''} ${disabled ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
+            style={{ left: position.x, top: position.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
+          >
+            <span className="block truncate text-xs font-semibold">{node.name}</span>
+            <span className="mt-1 block truncate text-[10px] opacity-70">{kindLabels[node.kind]}{node.parallelGroup ? ` · ${node.parallelGroup}` : ''}</span>
+            <span className="absolute bottom-1.5 right-2 text-[9px] opacity-50">{node.dependencies.length ? `${node.dependencies.length} 个依赖` : '起点'}</span>
+          </button>
+        })}
       </div>
     </div>
     <div className="am-scrollbar mt-3 grid max-h-[560px] gap-3 overflow-auto xl:grid-cols-2">

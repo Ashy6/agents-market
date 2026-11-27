@@ -420,18 +420,18 @@ server: {
                      ┌─────────────────────┐
                      │  静态文件托管（CDN） │
                      │  Vite build → dist/  │
-                     │  singulay.online     │
+                     │ market.twin-ai.online│
                      └──────────┬──────────┘
                                 │ 用户访问
                                 ▼
                      ┌─────────────────────┐
                      │  Cloudflare Workers  │
-                     │ market-api.rowlandw3ai │
+                     │ api.market.twin-ai   │
                      │  .online             │
                      │                     │
                      │  wrangler.toml:      │
-                     │  pattern = market-  │
-                     │  api.singulay.online │
+                     │  Workers 自定义域名  │
+                     │ api.market.twin-ai.online │
                      └──────────┬──────────┘
                                 │
                ┌────────────────┴────────────────┐
@@ -461,10 +461,9 @@ server: {
 - **UI 绑定**：`@ai-sdk/react` 的 `useChat` 直接绑定 React 状态
 - **OpenAI 兼容**：火山引擎兼容 OpenAI 协议，可复用 `@ai-sdk/openai`
 
-### 为什么 Agent 存储在内存中（后端）？
+### Agent 与工作流如何持久化？
 
-当前后端在 Worker 中用内存数组存储自定义 Agent，每次重部署后清空。
-这是 MVP 阶段的简化实现，后续计划迁移到 KV Storage 或数据库持久化。
+Agent 元数据、不可变 revision、项目、群聊、工作流运行、节点租约、死信和审计事件统一存储在 D1；制品二进制存储在 R2，语义检索索引使用 Vectorize。Worker 重部署不会清空 Agent 或工作流数据。
 
 ### 前端组件与 App.tsx 的关系
 

@@ -171,6 +171,10 @@ export async function retryFailedNode(
     eventStatement(env, runId, "node.retry-requested", auth.userId, {
       nodeKey: row.nodeKey, previousNodeRunId: row.id, nodeRunId: newNodeRunId, attempt: row.attempt + 1,
     }, now),
+    env.DB.prepare(
+      `UPDATE workflow_dead_letters SET status = 'resolved', resolved_at = ?1,
+              resolution_json = ?2 WHERE node_run_id = ?3 AND status = 'open'`,
+    ).bind(now, JSON.stringify({ action: "retry", nodeRunId: newNodeRunId, actorId: auth.userId }), row.id),
   ]);
   return response({ accepted: true, nodeRunId: newNodeRunId, nodeKey: row.nodeKey, attempt: row.attempt + 1, status: "ready" }, 202);
 }

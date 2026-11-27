@@ -35,3 +35,13 @@ it('freezes editing after a workflow starts', () => {
   expect(screen.getByText(/工作流启动后版本已冻结/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '＋ 添加节点' })).toBeDisabled()
 })
+
+it('persists an accessible free-canvas position after automatic layout', () => {
+  const onChange = vi.fn()
+  render(<WorkflowEditor nodes={initial} onChange={onChange} onReset={() => undefined} />)
+  expect(screen.getByRole('button', { name: '移动节点 开始任务' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '自动排列' }))
+  expect(onChange).toHaveBeenCalledWith([
+    expect.objectContaining({ key: 'start', position: { x: 36, y: 44 } }),
+  ])
+})

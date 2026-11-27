@@ -263,6 +263,16 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
     node: WorkflowNodeDefinition,
     graph: WorkflowGraph,
   ): Promise<void> {
+    const alreadySucceeded = await step.do(`${node.key}-resume-state`, async () => {
+      if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
+      const current = await this.env.DB.prepare(
+        `SELECT status FROM node_runs
+          WHERE workflow_run_id = ?1 AND node_key = ?2
+          ORDER BY attempt DESC LIMIT 1`,
+      ).bind(runId, node.key).first<{ status: string }>();
+      return current?.status === "succeeded";
+    });
+    if (alreadySucceeded) return;
     if (node.condition) {
       const matched = await step.do(`${node.key}-condition-check`, async () => {
         if (!this.env.DB) throw new Error("D1 binding DB is required for ProjectWorkflow");
