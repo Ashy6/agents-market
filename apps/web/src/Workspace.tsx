@@ -16,6 +16,13 @@ type WorkflowDefinition = {
   publishedDraftVersion: number
   workflow: WorkflowGraph
 }
+type WorkflowRevision = {
+  id: string
+  revisionNo: number
+  current: boolean
+  createdAt: string
+  workflow: WorkflowGraph
+}
 type NodeRun = {
   id: string
   nodeKey: string
@@ -151,6 +158,8 @@ export default function Workspace() {
   const [publishedVersion, setPublishedVersion] = useState(0)
   const [publishedDraftVersion, setPublishedDraftVersion] = useState(0)
   const [workflowDirty, setWorkflowDirty] = useState(false)
+  const [workflowRevisions, setWorkflowRevisions] = useState<WorkflowRevision[]>([])
+  const [restoreRevisionId, setRestoreRevisionId] = useState('')
   const [nodeRuns, setNodeRuns] = useState<NodeRun[]>([])
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [executionAudit, setExecutionAudit] = useState<ExecutionAudit | null>(null)
@@ -185,6 +194,7 @@ export default function Workspace() {
   const [teamPlanStatus, setTeamPlanStatus] = useState('')
   const [planningTeam, setPlanningTeam] = useState(false)
   const [socketStatus, setSocketStatus] = useState<'disconnected' | 'connecting' | 'open' | 'error'>('disconnected')
+  const [socketRetryNonce, setSocketRetryNonce] = useState(0)
   const socketRef = useRef<WebSocket | null>(null)
 
   const runByKey = useMemo(() => new Map(nodeRuns.map((node) => [node.nodeKey, node])), [nodeRuns])
@@ -237,6 +247,8 @@ export default function Workspace() {
     setPublishedVersion(0)
     setPublishedDraftVersion(0)
     setWorkflowDirty(false)
+    setWorkflowRevisions([])
+    setRestoreRevisionId('')
     if (!projectId) return
     void authFetch(`${apiBase}/projects/${encodeURIComponent(projectId)}/workflows`)
       .then(async (response) => {
@@ -250,6 +262,13 @@ export default function Workspace() {
         setPublishedVersion(latest.publishedVersion)
         setPublishedDraftVersion(latest.publishedDraftVersion)
         setWorkflowNodes(latest.workflow.nodes)
+        return authFetch(`${apiBase}/workflows/${encodeURIComponent(latest.id)}/revisions`)
+      })
+      .then(async (response) => {
+        if (!response?.ok) return
+        const data = await response.json() as { items: WorkflowRevision[] }
+        setWorkflowRevisions(data.items)
+        setRestoreRevisionId(data.items[0]?.id || '')
       })
   }, [apiBase, projectId])
 
@@ -371,9 +390,25 @@ export default function Workspace() {
             } else if (incoming.type === 'room.agent-typing') {
               setTypingAgentId(String(incoming.agentId || ''))
               setChatNotice('')
+            } else if (incoming.type === 'room.turn-retrying') {
+              setTypingAgentId(String(incoming.agentId || ''))
+              setChatNotice(`回复暂时失败，正在自动重试（${incoming.attempt || 1}/${incoming.maxAttempts || 3}）…`)
             } else if (incoming.type === 'room.turn-failed') {
               setTypingAgentId('')
-              setChatNotice(`${incoming.agentId || 'Agent'} 回复失败：${incoming.error || '未知错误'}`)
+              const failure = incoming.failure as { messageId?: string; agentId?: string; text?: string; replyToId?: string; createdAt?: string } | undefined
+              if (failure?.messageId && failure.text) {
+                setMessages((current) => appendUniqueMessage(current, {
+                  id: failure.messageId!,
+                  senderType: 'system',
+                  senderId: 'system',
+                  text: failure.text!,
+                  replyToId: failure.replyToId || null,
+                  createdAt: failure.createdAt || new Date().toISOString(),
+                }))
+                setChatNotice('')
+              } else {
+                setChatNotice('Agent 回复失败，失败记录已保存，可稍后重试或切换模型。')
+              }
             } else if (incoming.type === 'room.automation-paused') {
               setTypingAgentId('')
               setChatNotice(String(incoming.reason || '群聊自动回复尚未启用'))
@@ -393,7 +428,10 @@ export default function Workspace() {
           setSocketStatus('error')
           setChatNotice('实时连接不可用，已自动切换为兼容模式；消息仍可正常发送和同步。')
         }
-        socket.onclose = () => setSocketStatus((current) => current === 'error' ? current : 'disconnected')
+        socket.onclose = () => {
+          if (cancelled) return
+          setSocketStatus((current) => current === 'error' ? current : 'disconnected')
+        }
         socketRef.current = socket
       })
       .catch(() => {
@@ -401,7 +439,7 @@ export default function Workspace() {
         setChatNotice('实时连接不可用，已自动切换为兼容模式；消息仍可正常发送和同步。')
       })
     return () => { cancelled = true; socketRef.current?.close() }
-  }, [apiBase, chatApi, roomId])
+  }, [apiBase, chatApi, roomId, socketRetryNonce])
 
   useEffect(() => {
     if (!roomId || socketStatus === 'open') return
@@ -506,6 +544,17 @@ export default function Workspace() {
     return true
   }
 
+  const moveSelectedAgent = (agentId: string, direction: -1 | 1) => {
+    setSelectedAgents((current) => {
+      const index = current.indexOf(agentId)
+      const targetIndex = index + direction
+      if (index < 0 || targetIndex < 0 || targetIndex >= current.length) return current
+      const next = [...current]
+      ;[next[index], next[targetIndex]] = [next[targetIndex], next[index]]
+      return next
+    })
+  }
+
   const planTeam = async () => {
     if (!requirement.trim() || planningTeam) return
     setPlanningTeam(true)
@@ -581,6 +630,30 @@ export default function Workspace() {
     setDraftVersion(data.draftVersion || draftVersion)
     setPublishedDraftVersion(data.publishedDraftVersion || data.draftVersion || 0)
     setWorkflowDirty(false)
+    const revisionsResponse = await authFetch(`${apiBase}/workflows/${encodeURIComponent(id)}/revisions`)
+    if (revisionsResponse.ok) {
+      const revisions = await revisionsResponse.json() as { items: WorkflowRevision[] }
+      setWorkflowRevisions(revisions.items)
+      setRestoreRevisionId(revisions.items[0]?.id || '')
+    }
+  }
+
+  const restoreWorkflowRevision = async () => {
+    if (!workflowDefinitionId || !restoreRevisionId) return
+    if (!window.confirm('把所选已发布版本恢复为当前草稿吗？现有已发布版本和运行记录不会被改写。')) return
+    const response = await authFetch(`${apiBase}/workflows/${encodeURIComponent(workflowDefinitionId)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revisionId: restoreRevisionId }),
+    })
+    const data = await response.json().catch(() => null) as (WorkflowDefinition & { error?: string }) | null
+    if (!response.ok || !data) return setError(data?.error || '恢复工作流版本失败')
+    setWorkflowNodes(data.workflow.nodes)
+    setDraftVersion(data.draftVersion)
+    setPublishedVersion(data.publishedVersion)
+    setPublishedDraftVersion(data.publishedDraftVersion)
+    setPublishedRevisionId(data.currentRevisionId || '')
+    setWorkflowDirty(true)
   }
 
   const startWorkflow = async () => {
@@ -873,6 +946,18 @@ export default function Workspace() {
           <div className="border-b border-slate-200 p-4">
             <div className="flex items-center justify-between gap-3"><div><div className="am-eyebrow">COLLABORATION ROOM</div><div className="mt-1 font-semibold">群聊与团队</div></div><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">{selectedAgents.length} 位 · {Object.keys(selectedCategoryCounts).length} 类</span></div>
             <div className="mt-2 flex flex-wrap gap-1.5">{Object.entries(selectedCategoryCounts).map(([category, count]) => <span key={category} className="rounded-full bg-slate-100 px-2 py-1 text-[11px] text-slate-600">{category} {count}</span>)}</div>
+            {selectedAgents.length > 0 && <div className="mt-3 rounded-xl border border-teal-100 bg-teal-50/40 p-2">
+              <div className="mb-1.5 text-[11px] font-medium text-teal-900">@all 发言顺序（可调整后同步成员）</div>
+              <div className="space-y-1">{selectedAgents.map((agentId, index) => {
+                const agent = agents.find((item) => item.id === agentId)
+                return <div key={agentId} className="flex items-center gap-2 rounded-lg bg-white px-2 py-1 text-xs">
+                  <span className="flex h-5 w-5 items-center justify-center rounded bg-slate-900 text-[10px] font-bold text-white">{index + 1}</span>
+                  <span className="min-w-0 flex-1 truncate">{agent?.name || agentId}</span>
+                  <button aria-label={`上移 ${agent?.name || agentId}`} disabled={index === 0} onClick={() => moveSelectedAgent(agentId, -1)} className="rounded px-1.5 py-0.5 hover:bg-slate-100 disabled:opacity-30">↑</button>
+                  <button aria-label={`下移 ${agent?.name || agentId}`} disabled={index === selectedAgents.length - 1} onClick={() => moveSelectedAgent(agentId, 1)} className="rounded px-1.5 py-0.5 hover:bg-slate-100 disabled:opacity-30">↓</button>
+                </div>
+              })}</div>
+            </div>}
             <div className="mt-2 flex flex-wrap gap-2">
               {agents.map((agent) => <label key={agent.id} className={`cursor-pointer rounded-full border px-2.5 py-1.5 text-xs transition ${selectedAgents.includes(agent.id) ? 'border-teal-200 bg-teal-50 text-teal-900' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'}`}>
                 <input type="checkbox" checked={selectedAgents.includes(agent.id)} onChange={() => setSelectedAgents((current) => current.includes(agent.id) ? current.filter((id) => id !== agent.id) : [...current, agent.id])} className="mr-1" />
@@ -885,9 +970,10 @@ export default function Workspace() {
             {messages.map((message) => {
               const isOwner = message.senderType === 'user'
               const agent = agents.find((item) => item.id === message.senderId)
+              const isSystem = message.senderType === 'system'
               return <div key={message.id} className={`flex ${isOwner ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-sm ${isOwner ? 'rounded-br-sm bg-gradient-to-br from-blue-600 to-blue-700 text-white' : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'}`}>
-                  <div className={`mb-1 text-[11px] ${isOwner ? 'text-blue-100' : 'text-slate-500'}`}>{isOwner ? '甲方（你）' : agent?.name || message.senderId}</div>
+                <div className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-sm ${isOwner ? 'rounded-br-sm bg-gradient-to-br from-blue-600 to-blue-700 text-white' : isSystem ? 'border border-amber-200 bg-amber-50 text-amber-900' : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'}`}>
+                  <div className={`mb-1 text-[11px] ${isOwner ? 'text-blue-100' : isSystem ? 'text-amber-700' : 'text-slate-500'}`}>{isOwner ? '甲方（你）' : isSystem ? '系统状态' : agent?.name || message.senderId}</div>
                   <div className="whitespace-pre-wrap leading-relaxed">{message.text}</div>
                   <div className={`mt-1 text-[10px] ${isOwner ? 'text-blue-200' : 'text-slate-400'}`}>{new Date(message.createdAt).toLocaleTimeString()}</div>
                 </div>
@@ -903,7 +989,7 @@ export default function Workspace() {
             <input value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void sendMessage() }} placeholder="输入消息，仅被 @ 的 Agent 会进入发言队列" className="am-input min-w-0 flex-1" />
             <button onClick={() => void sendMessage()} disabled={!roomId || !input.trim()} className="am-button-accent">发送</button>
           </div>
-          <div className="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500"><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${socketStatus === 'open' ? 'bg-emerald-500' : socketStatus === 'error' ? 'bg-blue-500' : 'bg-amber-400'}`} />群聊连接：{socketStatus === 'open' ? '实时模式' : socketStatus === 'error' ? '兼容模式' : socketStatus === 'connecting' ? '连接中' : '未连接'}</div>
+          <div className="flex items-center border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500"><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${socketStatus === 'open' ? 'bg-emerald-500' : socketStatus === 'error' ? 'bg-blue-500' : 'bg-amber-400'}`} />群聊连接：{socketStatus === 'open' ? '实时模式' : socketStatus === 'error' ? '兼容轮询模式' : socketStatus === 'connecting' ? '连接中' : '未连接'}{roomId && socketStatus !== 'open' && <button onClick={() => setSocketRetryNonce((value) => value + 1)} className="ml-auto rounded px-2 py-0.5 text-blue-700 hover:bg-blue-50">重新连接</button>}</div>
         </section>
         <section className="am-scrollbar min-h-[500px] overflow-auto bg-slate-50/80 p-4 sm:p-5 lg:min-h-0">
           <div className="am-card sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-3 p-3.5 backdrop-blur">
@@ -971,6 +1057,12 @@ export default function Workspace() {
             </div>
             <button onClick={() => void saveWorkflowDraft()} className="am-button-secondary px-3 py-1.5 text-xs">保存草稿</button>
             <button onClick={() => void publishWorkflow()} className="am-button-primary px-3 py-1.5 text-xs">发布新版本</button>
+            {workflowRevisions.length > 0 && <>
+              <select aria-label="选择历史工作流版本" value={restoreRevisionId} onChange={(event) => setRestoreRevisionId(event.target.value)} className="am-input max-w-52 py-1 text-xs">
+                {workflowRevisions.map((revision) => <option key={revision.id} value={revision.id}>v{revision.revisionNo}{revision.current ? ' · 当前发布' : ''} · {new Date(revision.createdAt).toLocaleString()}</option>)}
+              </select>
+              <button onClick={() => void restoreWorkflowRevision()} className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100">恢复为草稿</button>
+            </>}
           </div>}
           {workflowNodes.length > 0 && <WorkflowEditor
             nodes={workflowNodes}

@@ -30,6 +30,8 @@ type MockedAgents = {
   listAgents: () => AgentConfig[]
   getAgentById: (agentId: string) => AgentConfig | undefined
   createAgent: (input: CreateAgentInput) => AgentConfig
+  updateAgent: (agentId: string, input: CreateAgentInput) => AgentConfig
+  deleteAgent: (agentId: string) => void
   AGENT_LIST: AgentConfig[]
 }
 
@@ -84,6 +86,16 @@ async function setupWorker(overrides?: {
       jest.fn(() => {
         throw new Error('Not implemented')
       }),
+    updateAgent:
+      overrides?.agents?.updateAgent ??
+      jest.fn(() => {
+        throw new Error('Not implemented')
+      }),
+    deleteAgent:
+      overrides?.agents?.deleteAgent ??
+      jest.fn(() => {
+        throw new Error('Not implemented')
+      }),
   }
 
   jest.resetModules()
@@ -105,6 +117,8 @@ async function setupWorker(overrides?: {
     listAgents: agents.listAgents,
     getAgentById: agents.getAgentById,
     createAgent: agents.createAgent,
+    updateAgent: agents.updateAgent,
+    deleteAgent: agents.deleteAgent,
     AGENT_LIST: agents.AGENT_LIST,
   }))
 

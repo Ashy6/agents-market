@@ -156,3 +156,66 @@ export async function publishWorkflowDefinition(
     workflow: { ...graph, version: revisionNo },
   });
 }
+
+export async function listWorkflowRevisions(
+  env: Env,
+  auth: UserAuthContext,
+  workflowId: string,
+): Promise<Response> {
+  if (!env.DB) return json({ error: "D1 binding DB is required" }, 503);
+  const definition = await definitionAccess(env, auth, workflowId);
+  if (!definition) return json({ error: "Workflow not found" }, 404);
+  const rows = await env.DB.prepare(
+    `SELECT id, revision_no AS revisionNo, graph_json AS graphJson,
+            created_by AS createdBy, created_at AS createdAt
+       FROM workflow_revisions WHERE workflow_id = ?1 ORDER BY revision_no DESC`,
+  ).bind(workflowId).all<{
+    id: string; revisionNo: number; graphJson: string; createdBy: string | null; createdAt: string;
+  }>();
+  return json({ items: rows.results.map(({ graphJson, ...row }) => ({
+    ...row,
+    current: row.id === definition.currentRevisionId,
+    workflow: JSON.parse(graphJson) as WorkflowGraph,
+  })) });
+}
+
+export async function restoreWorkflowRevision(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  workflowId: string,
+): Promise<Response> {
+  if (!env.DB) return json({ error: "D1 binding DB is required" }, 503);
+  if (auth.organizationRole === "viewer") return json({ error: "Viewer role cannot restore workflows" }, 403);
+  const definition = await definitionAccess(env, auth, workflowId);
+  if (!definition) return json({ error: "Workflow not found" }, 404);
+  let revisionId = "";
+  try {
+    const body = await request.json() as { revisionId?: unknown };
+    revisionId = typeof body.revisionId === "string" ? body.revisionId.trim() : "";
+  } catch { /* handled below */ }
+  if (!revisionId) return json({ error: "revisionId is required" }, 400);
+  const revision = await env.DB.prepare(
+    `SELECT revision_no AS revisionNo, graph_json AS graphJson
+       FROM workflow_revisions WHERE id = ?1 AND workflow_id = ?2`,
+  ).bind(revisionId, workflowId).first<{ revisionNo: number; graphJson: string }>();
+  if (!revision) return json({ error: "Workflow revision not found" }, 404);
+  const graph = JSON.parse(revision.graphJson) as WorkflowGraph;
+  validateWorkflowGraph(graph);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `UPDATE workflow_definitions
+        SET name = ?1, draft_graph_json = ?2, draft_version = draft_version + 1, updated_at = ?3
+      WHERE id = ?4`,
+  ).bind(graph.name, JSON.stringify(graph), now, workflowId).run();
+  return json({
+    id: workflowId,
+    restoredFromRevisionId: revisionId,
+    restoredFromVersion: revision.revisionNo,
+    draftVersion: Number(definition.draftVersion) + 1,
+    publishedVersion: Number(definition.publishedVersion),
+    publishedDraftVersion: Number(definition.publishedDraftVersion),
+    currentRevisionId: definition.currentRevisionId,
+    workflow: graph,
+  });
+}

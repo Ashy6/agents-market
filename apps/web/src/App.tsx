@@ -15,6 +15,8 @@ type Agent = {
   name: string
   systemPrompt: string
   temperature: number
+  category: string
+  editable: boolean
 }
 
 type AgentListResponse = {
@@ -55,6 +57,7 @@ function App() {
   const [input, setInput] = useState('')
   const [models, setModels] = useState<ModelListItem[]>([])
   const [isCreateOpen, setIsCreateOpen] = useState(false)
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null)
   const [createName, setCreateName] = useState('')
   const [createModelId, setCreateModelId] = useState('')
   const [createSystemPrompt, setCreateSystemPrompt] = useState('')
@@ -68,6 +71,8 @@ function App() {
   const [recommendQuery, setRecommendQuery] = useState('')
   const [isRecommending, setIsRecommending] = useState(false)
   const [recommendations, setRecommendations] = useState<Array<{ agent: Agent; score: number }>>([])
+  const [agentSearch, setAgentSearch] = useState('')
+  const [agentCategory, setAgentCategory] = useState('全部')
 
   // Initialize chat
   const chat = useMemo(() => {
@@ -161,15 +166,39 @@ function App() {
   }
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId)
+  const categories = useMemo(
+    () => ['全部', ...Array.from(new Set(agents.map((agent) => agent.category).filter(Boolean))).sort()],
+    [agents],
+  )
+  const filteredAgents = useMemo(() => {
+    const query = agentSearch.trim().toLowerCase()
+    return agents.filter((agent) => {
+      const matchesCategory = agentCategory === '全部' || agent.category === agentCategory
+      const matchesQuery = !query || `${agent.name} ${agent.modelId} ${agent.systemPrompt} ${agent.category}`.toLowerCase().includes(query)
+      return matchesCategory && matchesQuery
+    })
+  }, [agents, agentCategory, agentSearch])
   const selectedCreateModel = models.find((m) => m.modelId === createModelId) || null
 
   const openCreate = () => {
     setCreateError(null)
+    setEditingAgentId(null)
     setIsCreateOpen(true)
     setCreateName('')
     setCreateModelId('')
     setCreateSystemPrompt('')
     setCreateTemperature(0.7)
+  }
+
+  const openEdit = (agent: Agent) => {
+    if (!agent.editable) return
+    setCreateError(null)
+    setEditingAgentId(agent.id)
+    setCreateName(agent.name)
+    setCreateModelId(agent.modelId)
+    setCreateSystemPrompt(agent.systemPrompt)
+    setCreateTemperature(agent.temperature)
+    setIsCreateOpen(true)
   }
 
   const closeCreate = () => {
@@ -201,8 +230,8 @@ function App() {
     const agentsApi = backendApiUrl.replace('/chat', '/agents')
     setIsCreating(true)
     try {
-      const res = await authFetch(agentsApi, {
-        method: 'POST',
+      const res = await authFetch(editingAgentId ? `${agentsApi}/${encodeURIComponent(editingAgentId)}` : agentsApi, {
+        method: editingAgentId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name,
@@ -227,9 +256,38 @@ function App() {
 
       setSelectedAgentId(created.id)
       setIsCreateOpen(false)
+      setEditingAgentId(null)
     } catch (error) {
       const message = error instanceof Error ? error.message : '创建失败'
       setCreateError(message)
+    } finally {
+      setIsCreating(false)
+    }
+  }
+
+  const handleDeleteAgent = async () => {
+    if (!editingAgentId || isCreating) return
+    const agent = agents.find((item) => item.id === editingAgentId)
+    if (!agent || !window.confirm(`确定删除 Agent“${agent.name}”吗？此操作会保留历史审计，但会从市场下架。`)) return
+    const agentsApi = backendApiUrl.replace('/chat', '/agents')
+    setIsCreating(true)
+    setCreateError(null)
+    try {
+      const response = await authFetch(`${agentsApi}/${encodeURIComponent(editingAgentId)}`, { method: 'DELETE' })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: string } | null
+        throw new Error(body?.error || '删除失败')
+      }
+      const listResponse = await authFetch(agentsApi)
+      if (listResponse.ok) {
+        const data = await listResponse.json() as AgentListResponse
+        setAgents(data.items)
+        setSelectedAgentId((current) => current === editingAgentId ? data.items[0]?.id ?? null : current)
+      }
+      setIsCreateOpen(false)
+      setEditingAgentId(null)
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : '删除失败')
     } finally {
       setIsCreating(false)
     }
@@ -347,6 +405,23 @@ function App() {
                 新建
               </button>
             </div>
+            <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
+              <input
+                value={agentSearch}
+                onChange={(event) => setAgentSearch(event.target.value)}
+                placeholder="搜索名称、角色、模型"
+                className="am-input min-w-0 py-1.5"
+                aria-label="搜索 Agent"
+              />
+              <select
+                value={agentCategory}
+                onChange={(event) => setAgentCategory(event.target.value)}
+                className="am-input max-w-28 py-1.5"
+                aria-label="Agent 分类"
+              >
+                {categories.map((category) => <option key={category}>{category}</option>)}
+              </select>
+            </div>
           </div>
           {/* 智能推荐区块 */}
           <div className="border-b border-slate-200 bg-slate-50/70 p-3">
@@ -387,19 +462,21 @@ function App() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {agents.map((agent) => (
-              <button
-                key={agent.id}
-                onClick={() => handleSelectAgent(agent.id)}
-                className={`w-full rounded-xl px-3 py-2.5 text-left transition-all ${agent.id === selectedAgentId
-                    ? 'bg-teal-50 text-teal-950 ring-1 ring-teal-200 shadow-sm'
-                    : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-              >
-                <div className="font-medium text-sm">{agent.name}</div>
-                <div className="text-xs text-gray-500">{agent.modelId}</div>
-              </button>
+            {filteredAgents.map((agent) => (
+              <div key={agent.id} className={`flex items-start rounded-xl transition-all ${agent.id === selectedAgentId ? 'bg-teal-50 text-teal-950 ring-1 ring-teal-200 shadow-sm' : 'text-slate-700 hover:bg-slate-50'}`}>
+                <button onClick={() => handleSelectAgent(agent.id)} className="min-w-0 flex-1 px-3 py-2.5 text-left">
+                  <div className="truncate text-sm font-medium">{agent.name}</div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5">{agent.category}</span>
+                    <span className="truncate">{agent.modelId}</span>
+                  </div>
+                </button>
+                {agent.editable && (
+                  <button onClick={() => openEdit(agent)} className="m-2 rounded-lg px-2 py-1 text-xs text-teal-700 hover:bg-white" aria-label={`编辑 ${agent.name}`}>编辑</button>
+                )}
+              </div>
             ))}
+            {filteredAgents.length === 0 && <div className="px-3 py-8 text-center text-sm text-slate-400">没有匹配的 Agent</div>}
           </div>
         </aside>
 
@@ -408,7 +485,10 @@ function App() {
           <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-50 p-4">
             <div className="am-card max-h-[90vh] w-full max-w-2xl overflow-hidden shadow-2xl">
               <div className="flex items-center justify-between p-4 border-b border-gray-200">
-                <h2 className="text-xl font-semibold">创建 Agent</h2>
+                <div>
+                  <div className="am-eyebrow">AGENT PROFILE</div>
+                  <h2 className="text-xl font-semibold">{editingAgentId ? '编辑 Agent' : '创建 Agent'}</h2>
+                </div>
                 <button
                   onClick={closeCreate}
                   className="text-gray-400 hover:text-gray-600 text-2xl"
@@ -506,7 +586,12 @@ function App() {
                   </div>
                 </div>
 
-                <div className="flex justify-end gap-2 mt-6 pt-4 border-t border-gray-200">
+                <div className="flex items-center gap-2 mt-6 pt-4 border-t border-gray-200">
+                  {editingAgentId && (
+                    <button type="button" onClick={() => void handleDeleteAgent()} disabled={isCreating} className="mr-auto rounded-lg border border-red-200 px-4 py-2 text-red-700 hover:bg-red-50 disabled:opacity-50">
+                      删除
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeCreate}
@@ -520,7 +605,7 @@ function App() {
                     disabled={isCreating}
                     className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-300"
                   >
-                    {isCreating ? '创建中...' : '创建'}
+                    {isCreating ? '保存中...' : editingAgentId ? '保存新版本' : '创建'}
                   </button>
                 </div>
               </form>
@@ -542,6 +627,13 @@ function App() {
                   <div className="text-sm">
                     {selectedAgent?.systemPrompt || '点击左上角菜单选择 Agent'}
                   </div>
+                  {selectedAgent && (
+                    <div className="mt-4 flex flex-wrap justify-center gap-2 text-xs">
+                      <span className="rounded-full bg-teal-50 px-3 py-1 text-teal-800">{selectedAgent.category}</span>
+                      <span className="rounded-full bg-slate-100 px-3 py-1">{selectedAgent.modelId}</span>
+                      <span className="rounded-full bg-slate-100 px-3 py-1">温度 {selectedAgent.temperature.toFixed(1)}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

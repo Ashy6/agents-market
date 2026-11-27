@@ -6,7 +6,7 @@ import {
   embed,
 } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
-import { createAgent, getAgentById, listAgents } from "./data/agents";
+import { createAgent, deleteAgent, getAgentById, listAgents, updateAgent } from "./data/agents";
 import { MODEL_LIST, modelList } from "./data/list";
 import { getModel, type RegistryEnv } from "./lib/ai/registry";
 import { checkProviderConfiguration } from "./lib/ai/providers";
@@ -33,6 +33,15 @@ export type Env = RegistryEnv & AuthEnv & {
   AUTO_CHAT_EXECUTION?: string;
   AUTO_CHAT_HISTORY_LIMIT?: string;
   AUTO_CHAT_MAX_OUTPUT_TOKENS?: string;
+  AUTO_CHAT_MAX_AGENTS_PER_TURN?: string;
+  AUTO_CHAT_MAX_ATTEMPTS?: string;
+  AUTO_CHAT_ALLOWED_MODELS?: string;
+  PUBLIC_MESSAGES_PER_MINUTE?: string;
+  PUBLIC_MESSAGES_PER_DAY?: string;
+  PUBLIC_MAX_AGENTS_PER_MESSAGE?: string;
+  PUBLIC_DAILY_TOKEN_LIMIT?: string;
+  PUBLIC_DAILY_COST_LIMIT_USD?: string;
+  PUBLIC_MAX_CONCURRENT_MODEL_CALLS?: string;
   /**
    * 允许跨域请求的来源列表。
    * - 空字符串：只允许同源请求
@@ -49,6 +58,7 @@ export type AgentListItem = {
   systemPrompt: string;
   temperature: number;
   category: string;
+  editable: boolean;
 };
 
 export type AgentListResponseBody = {
@@ -125,6 +135,7 @@ export async function handleAgents(
     systemPrompt: a.systemPrompt,
     temperature: a.temperature,
     category: a.category,
+    editable: a.editable ?? false,
   }));
 
   const payload: AgentListResponseBody = { items };
@@ -182,11 +193,55 @@ export async function handleCreateAgent(
       systemPrompt: created.systemPrompt,
       temperature: created.temperature,
       category: created.category,
+      editable: created.editable ?? true,
     };
     return jsonResponse(payload, { status: 201, headers: corsHeaders });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid request，检查请求体是否正确";
     return jsonResponse({ error: message }, { status: 400, headers: corsHeaders });
+  }
+}
+
+export async function handleUpdateAgent(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  agentId: string,
+): Promise<Response> {
+  const corsHeaders = getCorsHeaders(request, env);
+  let body: CreateAgentRequestBody;
+  try {
+    body = await request.json() as CreateAgentRequestBody;
+  } catch {
+    return jsonResponse({ error: "Invalid JSON body" }, { status: 400, headers: corsHeaders });
+  }
+  try {
+    const updated = await updateAgent(agentId, body, env, {
+      organizationId: auth.organizationId,
+      userId: auth.userId,
+    });
+    return jsonResponse(updated, { headers: corsHeaders });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to update Agent";
+    const status = message === "Agent not found" ? 404 : 400;
+    return jsonResponse({ error: message }, { status, headers: corsHeaders });
+  }
+}
+
+export async function handleDeleteAgent(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  agentId: string,
+): Promise<Response> {
+  const corsHeaders = getCorsHeaders(request, env);
+  try {
+    await deleteAgent(agentId, env, { organizationId: auth.organizationId, userId: auth.userId });
+    return new Response(null, { status: 204, headers: corsHeaders });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to delete Agent";
+    const status = message === "Agent not found" ? 404 : message.includes("active room") ? 409 : 400;
+    return jsonResponse({ error: message }, { status, headers: corsHeaders });
   }
 }
 

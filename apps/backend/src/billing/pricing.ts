@@ -10,6 +10,10 @@ export type ModelPrice = {
 const CATALOG: Record<string, Omit<ModelPrice, "source">> = {
   "gpt-4o": { inputUsdPerMillion: 2.5, outputUsdPerMillion: 10, currency: "USD" },
   "gpt-4o-mini": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, currency: "USD" },
+  // 火山方舟公布的旧版 DeepSeek V3/R1 按量价分别为 2/8、4/16 元人民币/M token。
+  // 预算统一使用 USD；这里按 1 CNY = 0.15 USD 做偏保守估算，实际账单以方舟为准。
+  "volcengine-deepseek-v3": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, currency: "USD" },
+  "volcengine-deepseek-r1": { inputUsdPerMillion: 0.6, outputUsdPerMillion: 2.4, currency: "USD" },
 };
 
 function overrides(env: Env): Record<string, { inputUsdPerMillion: number; outputUsdPerMillion: number }> {

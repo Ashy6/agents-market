@@ -20,10 +20,10 @@ type CandidateRow = {
   modelId: string;
   systemPrompt: string;
   temperature: number;
+  graphJson: string;
 };
 
 type ReviewCandidateRow = CandidateRow & {
-  graphJson: string;
   reviewRound: number;
   requestedAt: string;
 };
@@ -71,6 +71,24 @@ export function getAutomaticExecutorPolicy(env: Env): AutomaticExecutorPolicy {
     maxAttempts: boundedInteger(env.AUTO_AGENT_MAX_ATTEMPTS, DEFAULT_MAX_ATTEMPTS, 1, 10),
     maxOutputTokens: boundedInteger(env.AUTO_AGENT_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, 128, 4096),
   };
+}
+
+function nodeBudgets(candidate: Pick<CandidateRow, "graphJson" | "nodeKey">): {
+  tokenLimit?: number;
+  costLimitMicrousd?: number;
+} {
+  try {
+    const graph = JSON.parse(candidate.graphJson) as WorkflowGraph;
+    const node = graph.nodes.find((item) => item.key === candidate.nodeKey);
+    return {
+      tokenLimit: node?.tokenBudget,
+      costLimitMicrousd: node?.costBudgetUsd === undefined
+        ? undefined
+        : Math.round(node.costBudgetUsd * 1_000_000),
+    };
+  } catch {
+    return {};
+  }
 }
 
 export function redactExecutionData(value: string): string {
@@ -151,11 +169,12 @@ async function candidates(env: Env, limit: number, organizationId?: string): Pro
     `SELECT wr.id AS runId, nr.id AS nodeRunId, nr.node_key AS nodeKey, nr.version,
             wr.room_id AS roomId, assignment.agent_id AS agentId,
             revision.model_id AS modelId, revision.system_prompt AS systemPrompt,
-            revision.temperature AS temperature
+            revision.temperature AS temperature, workflow_revision.graph_json AS graphJson
        FROM node_runs nr
        JOIN workflow_runs wr ON wr.id = nr.workflow_run_id
        JOIN project_rooms room ON room.id = wr.room_id
        JOIN projects project ON project.id = room.project_id
+       JOIN workflow_revisions workflow_revision ON workflow_revision.id = wr.workflow_revision_id
        JOIN workflow_node_assignments assignment
          ON assignment.workflow_run_id = nr.workflow_run_id AND assignment.node_key = nr.node_key
        JOIN room_agent_assignments room_assignment
@@ -315,6 +334,7 @@ async function executeCandidate(
   let inputCharacters = 0;
   try {
     const messages = buildExecutionMessages(candidate, claimed.execution);
+    const budgets = nodeBudgets(candidate);
     inputCharacters = messages.reduce((sum, message) => sum + message.content.length, 0);
     const gatewayResponse = await handleGateway(
       new Request("https://internal/v1/chat/completions", {
@@ -339,6 +359,8 @@ async function executeCandidate(
         roomId: candidate.roomId,
         agentId: candidate.agentId,
         executionAttemptId: attemptId,
+        nodeTokenLimit: budgets.tokenLimit,
+        nodeCostLimitMicrousd: budgets.costLimitMicrousd,
       },
     );
     const gateway = await gatewayResponse.json<GatewayBody>();
@@ -456,6 +478,7 @@ async function executeReviewCandidate(
   let inputCharacters = 0;
   try {
     const messages = buildReviewMessages(candidate, await reviewContext(env, candidate));
+    const budgets = nodeBudgets(candidate);
     inputCharacters = messages.reduce((sum, message) => sum + message.content.length, 0);
     const gatewayResponse = await handleGateway(
       new Request("https://internal/v1/chat/completions", {
@@ -480,6 +503,8 @@ async function executeReviewCandidate(
         roomId: candidate.roomId,
         agentId: candidate.agentId,
         executionAttemptId: attemptId,
+        nodeTokenLimit: budgets.tokenLimit,
+        nodeCostLimitMicrousd: budgets.costLimitMicrousd,
       },
     );
     const gateway = await gatewayResponse.json<GatewayBody>();

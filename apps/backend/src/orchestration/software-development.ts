@@ -20,6 +20,8 @@ export type WorkflowNodeDefinition = {
   weight: number;
   maxReviewRounds?: number;
   optional?: boolean;
+  tokenBudget?: number;
+  costBudgetUsd?: number;
   condition?: WorkflowCondition;
 };
 
@@ -101,6 +103,13 @@ export function validateWorkflowGraph(graph: WorkflowGraph): void {
     }
     if (node.optional !== undefined && typeof node.optional !== "boolean") {
       throw new Error(`Node ${node.key} optional must be boolean`);
+    }
+    if (node.tokenBudget !== undefined && (!Number.isInteger(node.tokenBudget) || node.tokenBudget < 128 || node.tokenBudget > 1_000_000)) {
+      throw new Error(`Node ${node.key} tokenBudget must be an integer from 128 to 1000000`);
+    }
+    if (node.costBudgetUsd !== undefined &&
+      (typeof node.costBudgetUsd !== "number" || !Number.isFinite(node.costBudgetUsd) || node.costBudgetUsd <= 0 || node.costBudgetUsd > 10000)) {
+      throw new Error(`Node ${node.key} costBudgetUsd must be greater than 0 and at most 10000`);
     }
     if (node.condition !== undefined) {
       if (!node.condition || typeof node.condition !== "object") throw new Error(`Node ${node.key} condition must be an object`);

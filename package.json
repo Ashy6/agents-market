@@ -17,6 +17,7 @@
     "test": "npm run test:backend && npm run test:web",
     "typecheck:backend": "npm run typecheck -w apps/backend",
     "build:web": "npm run build -w apps/web",
-    "typecheck:web": "npm run typecheck -w apps/web"
+    "typecheck:web": "npm run typecheck -w apps/web",
+    "smoke:production": "node apps/backend/scripts/smoke-production.mjs"
   }
 }

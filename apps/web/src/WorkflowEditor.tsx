@@ -12,6 +12,8 @@ export type WorkflowNode = {
   weight: number
   maxReviewRounds?: number
   optional?: boolean
+  tokenBudget?: number
+  costBudgetUsd?: number
   condition?: {
     sourceNodeKey: string
     path?: string
@@ -34,7 +36,21 @@ const kindLabels: Record<WorkflowNodeKind, string> = {
   merge: '汇聚/联调',
 }
 
+function buildLevels(nodes: WorkflowNode[]): WorkflowNode[][] {
+  const completed = new Set<string>()
+  const remaining = new Set(nodes.map((node) => node.key))
+  const levels: WorkflowNode[][] = []
+  while (remaining.size > 0) {
+    const level = nodes.filter((node) => remaining.has(node.key) && node.dependencies.every((key) => completed.has(key)))
+    if (level.length === 0) return [nodes]
+    levels.push(level)
+    level.forEach((node) => { remaining.delete(node.key); completed.add(node.key) })
+  }
+  return levels
+}
+
 export default function WorkflowEditor({ nodes, onChange, onReset, disabled = false }: Props) {
+  const levels = buildLevels(nodes)
   const update = (key: string, patch: Partial<WorkflowNode>) => {
     onChange(nodes.map((node) => node.key === key ? { ...node, ...patch } : node))
   }
@@ -91,6 +107,20 @@ export default function WorkflowEditor({ nodes, onChange, onReset, disabled = fa
       </div>
     </div>
     {disabled && <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">工作流启动后版本已冻结。新运行可以继续编辑新版本。</div>}
+    <div className="am-scrollbar mt-3 overflow-x-auto rounded-xl border border-slate-200 bg-gradient-to-r from-slate-50 to-white p-3" aria-label="工作流流程图">
+      <div className="flex min-w-max items-stretch gap-2">
+        {levels.map((level, levelIndex) => <div key={levelIndex} className="flex items-center gap-2">
+          {levelIndex > 0 && <div className="flex items-center text-lg text-slate-300" aria-hidden="true">→</div>}
+          <div className="min-w-44 space-y-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">阶段 {levelIndex + 1}{level.length > 1 ? ' · 并行' : ''}</div>
+            {level.map((node) => <div key={node.key} className={`rounded-lg border px-2.5 py-2 text-xs ${node.kind === 'approval' ? 'border-amber-200 bg-amber-50 text-amber-900' : node.kind === 'review' ? 'border-violet-200 bg-violet-50 text-violet-900' : node.kind === 'merge' ? 'border-blue-200 bg-blue-50 text-blue-900' : 'border-teal-200 bg-teal-50 text-teal-900'}`}>
+              <div className="font-medium">{node.name}</div>
+              <div className="mt-0.5 text-[10px] opacity-70">{kindLabels[node.kind]}{node.parallelGroup ? ` · ${node.parallelGroup}` : ''}</div>
+            </div>)}
+          </div>
+        </div>)}
+      </div>
+    </div>
     <div className="am-scrollbar mt-3 grid max-h-[560px] gap-3 overflow-auto xl:grid-cols-2">
       {nodes.map((node, index) => <div key={node.key} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
         <div className="flex items-center gap-2">
@@ -115,6 +145,10 @@ export default function WorkflowEditor({ nodes, onChange, onReset, disabled = fa
         </div>
         {node.kind === 'review' && <label className="mt-2 block text-[10px] text-slate-500">最大轮询次数<input type="number" min={1} max={10} value={node.maxReviewRounds || 5} disabled={disabled} onChange={(event) => update(node.key, { maxReviewRounds: Math.min(10, Math.max(1, event.target.valueAsNumber || 1)) })} className="am-input ml-2 w-20 py-1" /></label>}
         {(node.kind === 'task' || node.kind === 'merge') && <label className="mt-2 flex items-center gap-2 text-[10px] text-slate-600"><input type="checkbox" checked={Boolean(node.optional)} disabled={disabled} onChange={(event) => update(node.key, { optional: event.target.checked || undefined })} />允许甲方在故障时跳过此非关键节点</label>}
+        {node.kind !== 'approval' && <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-cyan-100 bg-cyan-50/60 p-2">
+          <label className="text-[10px] text-cyan-800">节点 Token 上限<input aria-label={`${node.name} Token 预算`} type="number" min={128} max={1000000} value={node.tokenBudget || ''} disabled={disabled} placeholder="继承工作流预算" onChange={(event) => update(node.key, { tokenBudget: event.target.value ? Math.max(128, event.target.valueAsNumber || 128) : undefined })} className="am-input mt-1 w-full py-1.5" /></label>
+          <label className="text-[10px] text-cyan-800">节点费用上限 USD<input aria-label={`${node.name} 费用预算`} type="number" min={0.000001} max={10000} step={0.001} value={node.costBudgetUsd || ''} disabled={disabled} placeholder="继承工作流预算" onChange={(event) => update(node.key, { costBudgetUsd: event.target.value ? Math.max(0.000001, event.target.valueAsNumber || 0.000001) : undefined })} className="am-input mt-1 w-full py-1.5" /></label>
+        </div>}
         {node.dependencies.length > 0 && <div className="mt-2 rounded-lg border border-violet-100 bg-violet-50/60 p-2">
           <label className="flex items-center gap-2 text-[10px] font-semibold text-violet-800"><input type="checkbox" checked={Boolean(node.condition)} disabled={disabled} onChange={(event) => update(node.key, {
             condition: event.target.checked ? { sourceNodeKey: ancestorKeys(node)[0], operator: 'exists' } : undefined,

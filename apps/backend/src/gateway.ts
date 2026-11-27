@@ -25,6 +25,8 @@ export type GatewayExecutionContext = {
   agentId?: string;
   organizationId?: string;
   executionAttemptId?: string;
+  nodeTokenLimit?: number;
+  nodeCostLimitMicrousd?: number;
 };
 
 async function resolveExecutionContext(
@@ -63,10 +65,26 @@ function monthStart(): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 }
 
+function dayStart(): string {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+}
+
+function positiveInteger(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function positiveUsdMicrousd(value: string | undefined, fallbackUsd: number): number {
+  const parsed = Number(value);
+  const amount = Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackUsd;
+  return Math.round(amount * 1_000_000);
+}
+
 async function readUsageSummary(env: Env) {
   const emptyUsage = { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 };
   if (!env.DB) return { month: monthStart().slice(0, 7), usage: emptyUsage, budget: null };
-  const [usage, budget] = await Promise.all([
+  const [usage, dailyUsage, budget] = await Promise.all([
     env.DB.prepare(
       `SELECT COUNT(*) AS requests,
               COALESCE(SUM(input_tokens), 0) AS inputTokens,
@@ -78,6 +96,12 @@ async function readUsageSummary(env: Env) {
       requests: number; inputTokens: number; outputTokens: number;
       totalTokens: number; estimatedCostMicrousd: number;
     }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS requests,
+              COALESCE(SUM(total_tokens), 0) AS totalTokens,
+              COALESCE(SUM(estimated_cost_microusd), 0) AS estimatedCostMicrousd
+         FROM gateway_usage_events WHERE created_at >= ?1`,
+    ).bind(dayStart()).first<{ requests: number; totalTokens: number; estimatedCostMicrousd: number }>(),
     env.DB.prepare(
       `SELECT monthly_token_limit AS monthlyTokenLimit,
               monthly_cost_limit_microusd AS monthlyCostLimitMicrousd,
@@ -94,6 +118,18 @@ async function readUsageSummary(env: Env) {
       totalTokens: usage.totalTokens,
       estimatedCostUsd: microusdToUsd(usage.estimatedCostMicrousd) ?? 0,
     } : emptyUsage,
+    daily: {
+      date: dayStart().slice(0, 10),
+      usage: {
+        requests: Number(dailyUsage?.requests ?? 0),
+        totalTokens: Number(dailyUsage?.totalTokens ?? 0),
+        estimatedCostUsd: microusdToUsd(Number(dailyUsage?.estimatedCostMicrousd ?? 0)) ?? 0,
+      },
+      limits: {
+        tokenLimit: positiveInteger(env.PUBLIC_DAILY_TOKEN_LIMIT, 100_000),
+        costLimitUsd: (positiveUsdMicrousd(env.PUBLIC_DAILY_COST_LIMIT_USD, 5) / 1_000_000),
+      },
+    },
     budget: budget ? {
       monthlyTokenLimit: budget.monthlyTokenLimit,
       monthlyCostLimitUsd: microusdToUsd(budget.monthlyCostLimitMicrousd),
@@ -108,15 +144,18 @@ async function reserveBudget(
   tokens: number,
   costMicrousd: number | null,
   context?: GatewayExecutionContext,
-): Promise<"ok" | "token_budget_exceeded" | "cost_budget_exceeded" | "agent_concurrency_exceeded"> {
+): Promise<"ok" | "token_budget_exceeded" | "cost_budget_exceeded" | "agent_concurrency_exceeded" | "global_concurrency_exceeded"> {
   if (!env.DB) return "ok";
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 3 * 60_000).toISOString();
+  const dailyTokenLimit = positiveInteger(env.PUBLIC_DAILY_TOKEN_LIMIT, 100_000);
+  const dailyCostLimitMicrousd = positiveUsdMicrousd(env.PUBLIC_DAILY_COST_LIMIT_USD, 5);
+  const globalConcurrencyLimit = positiveInteger(env.PUBLIC_MAX_CONCURRENT_MODEL_CALLS, 2);
   const inserted = await env.DB.prepare(
     `INSERT INTO gateway_budget_reservations
       (id, request_id, reserved_tokens, reserved_cost_microusd, created_at, expires_at,
-       project_id, workflow_run_id, organization_id, agent_id)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11
+       project_id, workflow_run_id, organization_id, agent_id, node_run_id)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11, ?16
       WHERE NOT EXISTS (
         SELECT 1 FROM gateway_budgets b
          WHERE b.id = 'default' AND b.hard_limit = 1 AND (
@@ -129,6 +168,15 @@ async function reserveBudget(
              (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?4 > b.monthly_cost_limit_microusd)
          )
       )
+      AND NOT (
+        (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE created_at >= ?12) +
+        (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?3 > ?13
+        OR
+        (?4 IS NOT NULL AND
+          (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE created_at >= ?12) +
+          (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?4 > ?14)
+      )
+      AND (SELECT COUNT(*) FROM gateway_budget_reservations WHERE expires_at > ?5) < ?15
       AND NOT EXISTS (
         SELECT 1 FROM scoped_budgets b
          WHERE ?8 IS NOT NULL AND b.scope_type = 'project' AND b.scope_id = ?8 AND b.hard_limit = 1 AND (
@@ -171,13 +219,31 @@ async function reserveBudget(
                    WHERE organization_id = ?10 AND agent_id = ?11 AND expires_at > ?5) + ?4 > b.cost_limit_microusd)
              ))
            )
+      )
+      AND (
+        ?16 IS NULL OR ?17 IS NULL OR
+        (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE node_run_id = ?16) +
+        (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations
+          WHERE node_run_id = ?16 AND expires_at > ?5) + ?3 <= ?17
+      )
+      AND (
+        ?16 IS NULL OR ?18 IS NULL OR ?4 IS NULL OR
+        (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE node_run_id = ?16) +
+        (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations
+          WHERE node_run_id = ?16 AND expires_at > ?5) + ?4 <= ?18
       )`,
   ).bind(
     crypto.randomUUID(), requestId, tokens, costMicrousd, now.toISOString(), expiresAt,
     monthStart(), context?.projectId ?? null, context?.workflowRunId ?? null,
     context?.organizationId ?? null, context?.agentId ?? null,
+    dayStart(), dailyTokenLimit, dailyCostLimitMicrousd, globalConcurrencyLimit,
+    context?.nodeRunId ?? null, context?.nodeTokenLimit ?? null, context?.nodeCostLimitMicrousd ?? null,
   ).run();
   if ((inserted.meta.changes ?? 0) === 1) return "ok";
+  const globalConcurrency = await env.DB.prepare(
+    `SELECT COUNT(*) AS active FROM gateway_budget_reservations WHERE expires_at > ?1`,
+  ).bind(now.toISOString()).first<{ active: number }>();
+  if (Number(globalConcurrency?.active ?? 0) >= globalConcurrencyLimit) return "global_concurrency_exceeded";
   const concurrencyExceeded = await env.DB.prepare(
     `SELECT 1 AS exceeded FROM agent_budgets b
       WHERE ?1 IS NOT NULL AND ?2 IS NOT NULL
@@ -187,6 +253,24 @@ async function reserveBudget(
   ).bind(context?.organizationId ?? null, context?.agentId ?? null, now.toISOString())
     .first<{ exceeded: number }>();
   if (concurrencyExceeded) return "agent_concurrency_exceeded";
+  if (context?.nodeRunId && context.nodeTokenLimit) {
+    const nodeTokenExceeded = await env.DB.prepare(
+      `SELECT 1 AS exceeded WHERE
+        (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE node_run_id = ?1) +
+        (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations
+          WHERE node_run_id = ?1 AND expires_at > ?2) + ?3 > ?4`,
+    ).bind(context.nodeRunId, now.toISOString(), tokens, context.nodeTokenLimit).first<{ exceeded: number }>();
+    if (nodeTokenExceeded) return "token_budget_exceeded";
+  }
+  if (context?.nodeRunId && context.nodeCostLimitMicrousd && costMicrousd !== null) {
+    const nodeCostExceeded = await env.DB.prepare(
+      `SELECT 1 AS exceeded WHERE
+        (SELECT COALESCE(SUM(estimated_cost_microusd), 0) FROM gateway_usage_events WHERE node_run_id = ?1) +
+        (SELECT COALESCE(SUM(reserved_cost_microusd), 0) FROM gateway_budget_reservations
+          WHERE node_run_id = ?1 AND expires_at > ?2) + ?3 > ?4`,
+    ).bind(context.nodeRunId, now.toISOString(), costMicrousd, context.nodeCostLimitMicrousd).first<{ exceeded: number }>();
+    if (nodeCostExceeded) return "cost_budget_exceeded";
+  }
   const tokenExceeded = await env.DB.prepare(
     `SELECT 1 AS exceeded WHERE EXISTS (
        SELECT 1 FROM gateway_budgets b WHERE b.id = 'default' AND b.hard_limit = 1
@@ -211,10 +295,14 @@ async function reserveBudget(
               WHERE organization_id = ?6 AND agent_id = ?7) +
             (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations
               WHERE organization_id = ?6 AND agent_id = ?7 AND expires_at > ?5) + ?2 > b.token_limit
+     ) OR (
+       (SELECT COALESCE(SUM(total_tokens), 0) FROM gateway_usage_events WHERE created_at >= ?8) +
+       (SELECT COALESCE(SUM(reserved_tokens), 0) FROM gateway_budget_reservations WHERE expires_at > ?5) + ?2 > ?9
      )`,
   ).bind(
     monthStart(), tokens, context?.projectId ?? null, context?.workflowRunId ?? null,
     now.toISOString(), context?.organizationId ?? null, context?.agentId ?? null,
+    dayStart(), dailyTokenLimit,
   )
     .first<{ exceeded: number }>();
   return tokenExceeded ? "token_budget_exceeded" : "cost_budget_exceeded";
@@ -424,6 +512,9 @@ export async function handleGateway(
   }
   if (reservation === "agent_concurrency_exceeded") {
     return error(429, reservation, "Agent concurrency limit would be exceeded.", "budget_error");
+  }
+  if (reservation === "global_concurrency_exceeded") {
+    return error(429, reservation, "Global model concurrency limit would be exceeded.", "budget_error");
   }
 
   try {

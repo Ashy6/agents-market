@@ -8,6 +8,7 @@ export type AgentConfig = {
   systemPrompt: string;
   temperature: number;
   category: string;
+  editable?: boolean;
 };
 
 export function classifyAgent(name: string, modelId: string, systemPrompt = ""): string {
@@ -35,6 +36,7 @@ const BASE_AGENT_LIST: AgentConfig[] = [...modelList]
     systemPrompt: m.defaultAgent.systemPrompt,
     temperature: m.defaultAgent.temperature,
     category: classifyAgent(m.defaultAgent.name, m.modelId, m.defaultAgent.systemPrompt),
+    editable: false,
   }));
 
 type ScopedAgentConfig = AgentConfig & { organizationId?: string };
@@ -66,6 +68,7 @@ function fromD1Row(row: D1AgentRow): AgentConfig {
     systemPrompt: row.system_prompt,
     temperature: row.temperature,
     category: classifyAgent(row.name, row.model_id, row.system_prompt),
+    editable: true,
   };
 }
 
@@ -158,7 +161,11 @@ export async function createAgent(input: {
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
-  const agent: AgentConfig = { id, name, modelId, systemPrompt, temperature, category: classifyAgent(name, modelId, systemPrompt) };
+  const agent: AgentConfig = {
+    id, name, modelId, systemPrompt, temperature,
+    category: classifyAgent(name, modelId, systemPrompt),
+    editable: true,
+  };
 
   if (env.DB) {
     const revisionId = crypto.randomUUID();
@@ -183,4 +190,104 @@ export async function createAgent(input: {
 
   CUSTOM_AGENT_LIST.unshift({ ...agent, organizationId: scope.organizationId });
   return agent;
+}
+
+function normalizeAgentInput(input: {
+  name: string;
+  modelId: string;
+  systemPrompt: string;
+  temperature?: number;
+}) {
+  const name = input.name.trim();
+  if (!name) throw new Error("Invalid name");
+  const modelId = input.modelId.trim();
+  if (!modelId) throw new Error("Invalid modelId");
+  if (!MODEL_LIST.some((model) => model.modelId === modelId)) throw new Error("Unknown modelId");
+  const systemPrompt = input.systemPrompt.trim();
+  if (!systemPrompt) throw new Error("Invalid systemPrompt");
+  const temperature = typeof input.temperature === "number" && Number.isFinite(input.temperature)
+    ? Math.max(0, Math.min(2, input.temperature))
+    : 0.7;
+  return { name, modelId, systemPrompt, temperature };
+}
+
+export async function updateAgent(
+  agentId: string,
+  input: { name: string; modelId: string; systemPrompt: string; temperature?: number },
+  env: AgentStoreEnv = {},
+  scope: AgentStoreScope = {},
+): Promise<AgentConfig> {
+  if (BASE_AGENT_LIST.some((agent) => agent.id === agentId)) throw new Error("Built-in Agent cannot be edited");
+  const value = normalizeAgentInput(input);
+  if (!env.DB) {
+    const index = CUSTOM_AGENT_LIST.findIndex(
+      (agent) => agent.id === agentId && (!agent.organizationId || agent.organizationId === scope.organizationId),
+    );
+    if (index < 0) throw new Error("Agent not found");
+    const updated = {
+      ...CUSTOM_AGENT_LIST[index],
+      ...value,
+      category: classifyAgent(value.name, value.modelId, value.systemPrompt),
+      editable: true,
+    };
+    CUSTOM_AGENT_LIST[index] = updated;
+    return updated;
+  }
+  const owned = await env.DB.prepare(
+    `SELECT id FROM agents WHERE id = ?1 AND organization_id = ?2 AND status = 'active'`,
+  ).bind(agentId, scope.organizationId ?? "").first<{ id: string }>();
+  if (!owned) throw new Error("Agent not found");
+  const revisionId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO agent_revisions
+        (id, agent_id, revision_no, model_id, system_prompt, temperature,
+         capabilities_json, created_by, created_at)
+       SELECT ?1, ?2, COALESCE(MAX(revision_no), 0) + 1, ?3, ?4, ?5, '{}', ?6, ?7
+         FROM agent_revisions WHERE agent_id = ?2`,
+    ).bind(
+      revisionId, agentId, value.modelId, value.systemPrompt, value.temperature,
+      scope.userId ?? null, now,
+    ),
+    env.DB.prepare(
+      `UPDATE agents SET name = ?1, current_revision_id = ?2, updated_at = ?3
+        WHERE id = ?4 AND organization_id = ?5 AND status = 'active'`,
+    ).bind(value.name, revisionId, now, agentId, scope.organizationId ?? ""),
+  ]);
+  return {
+    id: agentId,
+    ...value,
+    category: classifyAgent(value.name, value.modelId, value.systemPrompt),
+    editable: true,
+  };
+}
+
+export async function deleteAgent(
+  agentId: string,
+  env: AgentStoreEnv = {},
+  scope: AgentStoreScope = {},
+): Promise<void> {
+  if (BASE_AGENT_LIST.some((agent) => agent.id === agentId)) throw new Error("Built-in Agent cannot be deleted");
+  if (!env.DB) {
+    const index = CUSTOM_AGENT_LIST.findIndex(
+      (agent) => agent.id === agentId && (!agent.organizationId || agent.organizationId === scope.organizationId),
+    );
+    if (index < 0) throw new Error("Agent not found");
+    CUSTOM_AGENT_LIST.splice(index, 1);
+    return;
+  }
+  const owned = await env.DB.prepare(
+    `SELECT id FROM agents WHERE id = ?1 AND organization_id = ?2 AND status = 'active'`,
+  ).bind(agentId, scope.organizationId ?? "").first<{ id: string }>();
+  if (!owned) throw new Error("Agent not found");
+  const assignment = await env.DB.prepare(
+    `SELECT 1 AS found FROM room_agent_assignments
+      WHERE agent_id = ?1 AND active = 1 LIMIT 1`,
+  ).bind(agentId).first<{ found: number }>();
+  if (assignment) throw new Error("Agent is in an active room; remove it from the room first");
+  await env.DB.prepare(
+    `UPDATE agents SET status = 'disabled', updated_at = ?1
+      WHERE id = ?2 AND organization_id = ?3`,
+  ).bind(new Date().toISOString(), agentId, scope.organizationId ?? "").run();
 }

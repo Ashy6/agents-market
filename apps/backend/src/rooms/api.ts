@@ -9,6 +9,7 @@ import {
 } from "../orchestration/software-development";
 import type { RoomAgentMember } from "./turn-router";
 import { getRoomAccess } from "./access";
+import { consumePublicMessageRateLimit } from "../security/public-rate-limit";
 
 function response(body: unknown, status = 200): Response {
   return Response.json(body, { status });
@@ -120,6 +121,28 @@ export async function submitRoomMessage(
   if (text.length > 20_000) return response({ error: "Message text is too long" }, 413);
   if (mentions.length === 0) return response({ error: "At least one mention is required" }, 400);
   if (requestedMessageId.length > 128) return response({ error: "messageId is too long" }, 400);
+  const duplicate = requestedMessageId
+    ? await env.DB.prepare(
+      `SELECT 1 AS found FROM chat_messages WHERE room_id = ?1 AND idempotency_key = ?2`,
+    ).bind(roomId, requestedMessageId).first<{ found: number }>()
+    : null;
+  if (!duplicate) {
+    const rateLimit = await consumePublicMessageRateLimit(request, env);
+    if (!rateLimit.allowed) {
+      return Response.json({
+        error: rateLimit.window === "minute"
+          ? "消息发送过于频繁，请稍后重试"
+          : "今日公开模式消息额度已用完",
+        code: "public_rate_limit_exceeded",
+        limit: rateLimit.limit,
+        window: rateLimit.window,
+        retryAfterSeconds: rateLimit.retryAfterSeconds,
+      }, {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      });
+    }
+  }
   try {
     const result = await env.ProjectRoomAgent.getByName(roomId).submitUserMessage({
       type: "user-message",

@@ -34,8 +34,10 @@ import {
 import { getExecutionAudit } from "./orchestration/execution-audit";
 import {
   createWorkflowDefinition,
+  listWorkflowRevisions,
   listWorkflowDefinitions,
   publishWorkflowDefinition,
+  restoreWorkflowRevision,
   updateWorkflowDraft,
 } from "./orchestration/definitions-api";
 import {
@@ -50,6 +52,7 @@ import {
 } from "./orchestration/recovery-api";
 import { readScopedBudget, updateScopedBudget } from "./billing/scoped-budgets";
 import { readAgentBudget, updateAgentBudget } from "./billing/agent-budgets";
+import { cleanupPublicRateLimits } from "./security/public-rate-limit";
 import {
   createProject,
   createProjectRoom,
@@ -73,8 +76,10 @@ import {
   handleAgents,
   handleChat,
   handleCreateAgent,
+  handleDeleteAgent,
   handleHealthcheck,
   handleModels,
+  handleUpdateAgent,
   handleSoftwareDevelopmentWorkflowTemplate,
   jsonResponse,
   type Env,
@@ -313,6 +318,20 @@ const worker = {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return publishWorkflowDefinition(env, auth, decodeURIComponent(workflowPublishMatch[1]));
+    }
+
+    const workflowRevisionsMatch = /^\/workflows\/([^/]+)\/revisions$/.exec(pathname);
+    if (workflowRevisionsMatch && request.method === "GET") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return listWorkflowRevisions(env, auth, decodeURIComponent(workflowRevisionsMatch[1]));
+    }
+
+    const workflowRestoreMatch = /^\/workflows\/([^/]+)\/restore$/.exec(pathname);
+    if (workflowRestoreMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return restoreWorkflowRevision(request, env, auth, decodeURIComponent(workflowRestoreMatch[1]));
     }
 
     const roomCreateMatch = /^\/projects\/([^/]+)\/rooms$/.exec(pathname);
@@ -622,6 +641,19 @@ const worker = {
       }
     }
 
+    const agentDetailMatch = /^\/agents\/([^/]+)$/.exec(pathname);
+    if (agentDetailMatch && (request.method === "PUT" || request.method === "DELETE")) {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      if (auth.organizationRole === "viewer") {
+        return jsonResponse({ error: "Viewer role cannot manage agents" }, { status: 403, headers: corsHeaders });
+      }
+      const agentId = decodeURIComponent(agentDetailMatch[1]);
+      return request.method === "PUT"
+        ? handleUpdateAgent(request, env, auth, agentId)
+        : handleDeleteAgent(request, env, auth, agentId);
+    }
+
     // GET /models：返回可用模型列表（用于前端下拉选择）
     if (pathname === "/models" && request.method === "GET") {
       try {
@@ -668,18 +700,49 @@ const worker = {
     env: Env,
     context: ExecutionContext,
   ): Promise<void> {
-    context.waitUntil(runAutomaticExecutions(env));
+    context.waitUntil(Promise.all([
+      runAutomaticExecutions(env),
+      cleanupPublicRateLimits(env),
+    ]).then(([executor]) => {
+      console.log(JSON.stringify({ event: "scheduled.maintenance", executor, timestamp: new Date().toISOString() }));
+    }).catch((error) => {
+      console.error(JSON.stringify({
+        event: "scheduled.maintenance.failed",
+        error: error instanceof Error ? error.message : String(error),
+        timestamp: new Date().toISOString(),
+      }));
+      throw error;
+    }));
   },
 };
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const startedAt = Date.now();
     const response = await worker.fetch(request, env);
     if (response.status === 101 || response.webSocket) return response;
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(getCorsHeaders(request, env))) {
       if (!headers.has(name)) headers.set(name, value);
     }
+    const requestId = headers.get("x-request-id") || request.headers.get("x-request-id") || crypto.randomUUID();
+    headers.set("x-request-id", requestId);
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("x-frame-options", "DENY");
+    headers.set("referrer-policy", "no-referrer");
+    headers.set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=()");
+    headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
+    const durationMs = Date.now() - startedAt;
+    const log = JSON.stringify({
+      event: "http.request",
+      requestId,
+      method: request.method,
+      path: new URL(request.url).pathname,
+      status: response.status,
+      durationMs,
+    });
+    if (response.status >= 500) console.error(log);
+    else if (durationMs >= 3000) console.warn(log);
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,

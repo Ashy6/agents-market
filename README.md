@@ -19,7 +19,7 @@
 生产环境当前暂不启用用户登录：前端设置 `VITE_AUTH_MODE=local`，Worker 设置
 `AUTH_MODE=disabled`，所有业务请求使用固定的 `user_local / org_local / owner` 身份。
 该模式用于优先验证 Agent 市场、创建 Agent、项目群聊和工作流，不提供多用户隔离。
-群聊自动回复和自动工作流执行仍保持关闭，避免公开站点被滥用产生模型费用。
+群聊自动回复已在严格限流、预算和并发安全阀下启用；自动工作流执行仍保持关闭，避免公开站点被滥用产生模型费用。
 生产前端为 `https://market.twin-ai.online`，Worker API 使用自定义域名
 `https://api.market.twin-ai.online`，避免客户端直接依赖 `workers.dev`。
 
@@ -83,7 +83,9 @@ npm run dev:web
 
 同一执行器也处理 `reviewing` 状态的独立审查节点。审查 Agent 必须返回 `approved / needs_changes / rejected`、理由和问题列表；非通过结果会触发工作流既有的打回与下一轮审查。单轮自动审查连续失败达到上限时节点转为 `blocked`，Owner/Admin 可调用 `POST /workflow-runs/{runId}/node-runs/{nodeRunId}/retry-review` 恢复该轮；真正达到五轮上限后仍由甲方决定停止或强制通过。
 
-群聊自动回复也默认关闭。启用后，`@指定 Agent` 只进入该 Agent 的发言队列，`@all` 按群成员的 `workflowOrder` 逐个调用；上一位回复结束后才会释放下一位。新消息不会覆盖正在执行的消息，而是进入 Durable Object 的持久化待处理队列。所有回复会写入 `chat_messages`，刷新页面后可从 `GET /rooms/{roomId}/messages` 恢复。浏览器优先使用 WebSocket；连接不可用时自动切换为 `POST /rooms/{roomId}/messages` 发送并每 3 秒同步历史，发送能力不再被实时通道阻断。自动回复关闭时只保存消息，不积压以后可能意外重放的 Agent 任务。
+群聊自动回复已在生产环境启用。`@指定 Agent` 只进入该 Agent 的发言队列，`@all` 按群成员的 `workflowOrder` 逐个调用；上一位回复结束后才会释放下一位。新消息不会覆盖正在执行的消息，而是进入 Durable Object 的持久化待处理队列。所有回复会写入 `chat_messages`，刷新页面后可从 `GET /rooms/{roomId}/messages` 恢复。浏览器优先使用 WebSocket；连接不可用时自动切换为 `POST /rooms/{roomId}/messages` 发送并每 3 秒同步历史，发送能力不再被实时通道阻断。自动回复关闭时只保存消息，不积压以后可能意外重放的 Agent 任务。
+
+公开单用户模式默认启用费用安全阀：单来源每分钟 10 条、每天 100 条群聊消息；单条消息最多调度 8 个 Agent；全站每天最多 100,000 Token / 5 USD，模型调用全局并发最多 2。消息限流使用来源 IP 的 SHA-256 摘要，不保存原始 IP；Token、费用和并发在 D1 预算预留语句中原子校验。
 
 工作台的“制品与 Agent 产出”区域会聚合两类内容：节点 `output_json` 生成的可下载 JSON 产出，以及甲方上传到 R2 的文件制品。`GET /workflow-runs/{runId}/artifacts` 返回统一清单；节点产出由租户鉴权接口下载，R2 制品保持私有且最大 10 MiB。
 

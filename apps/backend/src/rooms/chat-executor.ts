@@ -24,8 +24,10 @@ type GatewayBody = {
 export type RoomChatPolicy = {
   enabled: boolean;
   allowedProviders: string[];
+  allowedModels: string[];
   historyLimit: number;
   maxOutputTokens: number;
+  maxAgentsPerTurn: number;
 };
 
 export type RoomAgentReply = {
@@ -41,6 +43,16 @@ export type RoomAgentReply = {
   cached: boolean;
 };
 
+export type RoomTurnFailure = {
+  messageId: string;
+  roomId: string;
+  agentId: string;
+  replyToId: string;
+  text: string;
+  errorCode: string;
+  createdAt: string;
+};
+
 function boundedInteger(value: string | undefined, fallback: number, min: number, max: number): number {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
@@ -53,6 +65,10 @@ export function getRoomChatPolicy(env: Env): RoomChatPolicy {
       .split(",")
       .map((provider) => provider.trim().toLowerCase())
       .filter(Boolean),
+    allowedModels: (env.AUTO_CHAT_ALLOWED_MODELS ?? "")
+      .split(",")
+      .map((modelId) => modelId.trim())
+      .filter(Boolean),
     historyLimit: boundedInteger(env.AUTO_CHAT_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, 1, 50),
     maxOutputTokens: boundedInteger(
       env.AUTO_CHAT_MAX_OUTPUT_TOKENS,
@@ -60,6 +76,71 @@ export function getRoomChatPolicy(env: Env): RoomChatPolicy {
       128,
       4096,
     ),
+    maxAgentsPerTurn: boundedInteger(env.AUTO_CHAT_MAX_AGENTS_PER_TURN, 1, 1, 20),
+  };
+}
+
+export function getRoomChatMaxAttempts(env: Env): number {
+  return boundedInteger(env.AUTO_CHAT_MAX_ATTEMPTS, 3, 1, 5);
+}
+
+export function isRetryableRoomChatError(error: unknown): boolean {
+  const code = (error instanceof Error ? error.message : String(error)).split(":", 1)[0];
+  return new Set([
+    "upstream_error",
+    "model_gateway_error",
+    "global_concurrency_exceeded",
+    "agent_concurrency_exceeded",
+  ]).has(code);
+}
+
+export async function persistRoomTurnFailure(
+  env: Env,
+  input: { roomId: string; messageId: string; agentId: string; attempts: number; error: unknown },
+): Promise<RoomTurnFailure> {
+  if (!env.DB) throw new Error("D1 binding DB is required");
+  const scope = await env.DB.prepare(
+    `SELECT project.organization_id AS organizationId
+       FROM project_rooms room JOIN projects project ON project.id = room.project_id
+      WHERE room.id = ?1`,
+  ).bind(input.roomId).first<{ organizationId: string }>();
+  const agent = scope
+    ? await getAgentById(input.agentId, env, { organizationId: scope.organizationId })
+    : null;
+  const errorCode = (input.error instanceof Error ? input.error.message : String(input.error))
+    .split(":", 1)[0]
+    .slice(0, 80) || "chat_execution_failed";
+  const agentName = agent?.name ?? "Agent";
+  const text = `${agentName} 回复失败，已自动重试 ${input.attempts} 次。请稍后重试或为该 Agent 切换可用模型。`;
+  const idempotencyKey = `${input.messageId}:${input.agentId}:failure`;
+  const createdAt = new Date().toISOString();
+  const failureId = crypto.randomUUID();
+  await env.DB.prepare(
+    `INSERT INTO chat_messages
+      (id, room_id, sender_type, sender_id, content_json, reply_to_id, idempotency_key, created_at)
+     VALUES (?1, ?2, 'system', 'system', ?3, ?4, ?5, ?6)
+     ON CONFLICT(room_id, idempotency_key) DO UPDATE SET
+       content_json = excluded.content_json, created_at = excluded.created_at`,
+  ).bind(
+    failureId,
+    input.roomId,
+    JSON.stringify({ text, type: "agent-reply-failed", agentId: input.agentId, errorCode, attempts: input.attempts }),
+    input.messageId,
+    idempotencyKey,
+    createdAt,
+  ).run();
+  const row = await env.DB.prepare(
+    `SELECT id, created_at AS createdAt FROM chat_messages
+      WHERE room_id = ?1 AND idempotency_key = ?2`,
+  ).bind(input.roomId, idempotencyKey).first<{ id: string; createdAt: string }>();
+  return {
+    messageId: row?.id ?? failureId,
+    roomId: input.roomId,
+    agentId: input.agentId,
+    replyToId: input.messageId,
+    text,
+    errorCode,
+    createdAt: row?.createdAt ?? createdAt,
   };
 }
 
@@ -146,6 +227,9 @@ export async function executeRoomAgentTurn(
   if (!model || !policy.allowedProviders.includes(model.provider)) {
     throw new Error("provider_not_allowed");
   }
+  if (policy.allowedModels.length > 0 && !policy.allowedModels.includes(model.modelId)) {
+    throw new Error("model_not_allowed");
+  }
   if (model.modelId.startsWith("doubao-seedream-")) {
     throw new Error("model_does_not_support_chat");
   }
@@ -178,14 +262,21 @@ export async function executeRoomAgentTurn(
   await env.DB.prepare(
     `INSERT INTO room_agent_execution_attempts
       (id, room_id, user_message_id, agent_id, status, provider, model_id,
-       input_characters, started_at)
-     VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8)
+       input_characters, started_at, attempt_count)
+     VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, 1)
      ON CONFLICT(room_id, user_message_id, agent_id) DO UPDATE SET
-       status = 'running', error_code = NULL, error_message = NULL, started_at = excluded.started_at`,
+       status = 'running', error_code = NULL, error_message = NULL,
+       attempt_count = room_agent_execution_attempts.attempt_count + 1,
+       started_at = excluded.started_at`,
   ).bind(
     attemptId, input.roomId, input.messageId, input.agentId, model.provider,
     agent.modelId, inputCharacters, startedAt,
   ).run();
+  const storedAttempt = await env.DB.prepare(
+    `SELECT id FROM room_agent_execution_attempts
+      WHERE room_id = ?1 AND user_message_id = ?2 AND agent_id = ?3`,
+  ).bind(input.roomId, input.messageId, input.agentId).first<{ id: string }>();
+  const executionAttemptId = storedAttempt?.id ?? attemptId;
 
   try {
     const gatewayResponse = await handleGateway(
@@ -208,7 +299,7 @@ export async function executeRoomAgentTurn(
         source: "chat",
         roomId: input.roomId,
         agentId: input.agentId,
-        executionAttemptId: attemptId,
+        executionAttemptId,
       },
     );
     const gateway = await gatewayResponse.json<GatewayBody>();

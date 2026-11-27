@@ -1,7 +1,13 @@
 import { Agent, type Connection, type ConnectionContext, type WSMessage } from "agents";
 import type { Env } from "../api";
 import { issueInternalToken } from "../auth";
-import { executeRoomAgentTurn, getRoomChatPolicy } from "./chat-executor";
+import {
+  executeRoomAgentTurn,
+  getRoomChatMaxAttempts,
+  getRoomChatPolicy,
+  isRetryableRoomChatError,
+  persistRoomTurnFailure,
+} from "./chat-executor";
 import {
   completeQueuedAgentTurn,
   createAgentTurnPlan,
@@ -106,20 +112,40 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
         processingTurn: { messageId: plan.messageId, agentId, startedAt: new Date().toISOString() },
       });
       this.broadcast(JSON.stringify({ type: "room.agent-typing", messageId: plan.messageId, agentId }));
-      try {
-        const reply = await executeRoomAgentTurn(this.env, {
+      const maxAttempts = getRoomChatMaxAttempts(this.env);
+      let finalError: unknown = null;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          const reply = await executeRoomAgentTurn(this.env, {
+            roomId: this.name,
+            messageId: plan.messageId,
+            agentId,
+          });
+          this.broadcast(JSON.stringify({ type: "room.agent-message", message: reply }));
+          finalError = null;
+          break;
+        } catch (error) {
+          finalError = error;
+          if (attempt >= maxAttempts || !isRetryableRoomChatError(error)) break;
+          this.broadcast(JSON.stringify({
+            type: "room.turn-retrying",
+            messageId: plan.messageId,
+            agentId,
+            attempt,
+            maxAttempts,
+          }));
+          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+        }
+      }
+      if (finalError) {
+        const failure = await persistRoomTurnFailure(this.env, {
           roomId: this.name,
           messageId: plan.messageId,
           agentId,
+          attempts: maxAttempts,
+          error: finalError,
         });
-        this.broadcast(JSON.stringify({ type: "room.agent-message", message: reply }));
-      } catch (error) {
-        this.broadcast(JSON.stringify({
-          type: "room.turn-failed",
-          messageId: plan.messageId,
-          agentId,
-          error: error instanceof Error ? error.message : "Agent 回复失败",
-        }));
+        this.broadcast(JSON.stringify({ type: "room.turn-failed", failure }));
       }
 
       const current = this.state.activeTurnPlan;
@@ -215,7 +241,18 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
       mentions: message.mentions,
       members: this.state.members,
     });
-    const automationEnabled = getRoomChatPolicy(this.env).enabled;
+    const chatPolicy = getRoomChatPolicy(this.env);
+    const configuredAgentLimit = Number(this.env.PUBLIC_MAX_AGENTS_PER_MESSAGE);
+    const publicAgentLimit = Number.isInteger(configuredAgentLimit) && configuredAgentLimit > 0
+      ? configuredAgentLimit
+      : 3;
+    const agentLimit = chatPolicy.enabled
+      ? Math.min(publicAgentLimit, chatPolicy.maxAgentsPerTurn)
+      : publicAgentLimit;
+    if (plan.queue.length > agentLimit) {
+      throw new Error(`单条消息最多可调度 ${agentLimit} 个 Agent`);
+    }
+    const automationEnabled = chatPolicy.enabled;
     const pending = this.state.pendingTurnPlans ?? [];
     if (automationEnabled && pending.length >= 100) {
       throw new Error("群聊待回复消息过多，请稍后重试");

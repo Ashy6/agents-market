@@ -8,6 +8,8 @@ export enum ModelIdEnum {
   DeepSeekV3General = "deepseek-v3-general",
   DeepSeekV3Writer = "deepseek-v3-writer",
   DeepSeekV3Agent = "deepseek-v3-agent",
+  VolcengineDeepSeekV3 = "volcengine-deepseek-v3",
+  VolcengineDeepSeekR1 = "volcengine-deepseek-r1",
   DoubaoSeedreamArtist = "doubao-seedream-artist",
   DoubaoSeedreamDesigner = "doubao-seedream-designer",
   Gpt4o = "gpt-4o",
@@ -185,6 +187,36 @@ export const modelList = [
     },
   },
   {
+    id: 12,
+    modelId: ModelIdEnum.VolcengineDeepSeekV3,
+    provider: "volcengine",
+    displayName: "DeepSeek V3（火山方舟）",
+    summary: "通过火山方舟接入的通用模型，作为国内可用的自动回复与任务执行通道。",
+    recommendedFor: ["自动回复", "任务规划", "通用问答", "多 Agent 协作"] as const,
+    capabilities: { streaming: true, tools: true, vision: false, json: true },
+    defaultAgent: {
+      name: "方舟任务助手",
+      systemPrompt:
+        "你是可靠的任务执行助手。根据群聊上下文和用户要求，给出简洁、准确、可执行的中文回复；不虚构已完成的工作。",
+      temperature: 0.3,
+    },
+  },
+  {
+    id: 13,
+    modelId: ModelIdEnum.VolcengineDeepSeekR1,
+    provider: "volcengine",
+    displayName: "DeepSeek R1（火山方舟）",
+    summary: "通过火山方舟接入的推理模型，适合复杂分析、审查和工作流打回判断。",
+    recommendedFor: ["复杂推理", "方案审查", "质量检查", "打回判断"] as const,
+    capabilities: { streaming: true, tools: true, vision: false, json: true },
+    defaultAgent: {
+      name: "方舟审查助手",
+      systemPrompt:
+        "你是严谨的审查助手。检查输入是否满足目标和验收条件，明确指出问题、依据和下一步建议。只输出必要结论，不展示内部思维链。",
+      temperature: 0.15,
+    },
+  },
+  {
     id: 9,
     modelId: ModelIdEnum.DoubaoSeedreamDesigner,
     provider: "volcengine",
@@ -301,6 +333,16 @@ export const MODEL_LIST = [
       modelEnv: "DEEPSEEK_MODEL_V3",
       defaultModel: "deepseek-chat",
     },
+  },
+  {
+    modelId: ModelIdEnum.VolcengineDeepSeekV3,
+    provider: "volcengine",
+    volcengine: { endpointIdEnv: "VOLCENGINE_MODEL_DEEPSEEK_V3" },
+  },
+  {
+    modelId: ModelIdEnum.VolcengineDeepSeekR1,
+    provider: "volcengine",
+    volcengine: { endpointIdEnv: "VOLCENGINE_MODEL_DEEPSEEK_R1" },
   },
   {
     modelId: ModelIdEnum.DoubaoSeedreamArtist,

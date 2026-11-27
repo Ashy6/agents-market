@@ -2,6 +2,19 @@ import type { Env } from "../api";
 import type { UserAuthContext } from "../auth";
 
 const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_CONTENT_TYPES = new Set([
+  "application/json",
+  "application/pdf",
+  "application/zip",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "text/csv",
+  "text/markdown",
+  "text/plain",
+]);
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
@@ -22,6 +35,14 @@ export async function uploadArtifact(
   if (length > MAX_ARTIFACT_BYTES) return json({ error: "Artifact exceeds 10 MiB limit" }, 413);
   const artifactType = request.headers.get("x-artifact-type")?.trim();
   if (!artifactType) return json({ error: "x-artifact-type header is required" }, 400);
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(artifactType)) {
+    return json({ error: "Invalid artifact type" }, 400);
+  }
+  const contentType = (request.headers.get("content-type") || "application/octet-stream")
+    .split(";", 1)[0].trim().toLowerCase();
+  if (!ALLOWED_CONTENT_TYPES.has(contentType)) {
+    return json({ error: "Artifact content type is not allowed" }, 415);
+  }
 
   const run = await env.DB.prepare(
     `SELECT wr.id, wr.room_id AS roomId, r.project_id AS projectId, p.organization_id AS organizationId
@@ -39,7 +60,6 @@ export async function uploadArtifact(
   const contentHash = hex(await crypto.subtle.digest("SHA-256", data));
   const artifactId = crypto.randomUUID();
   const storageKey = `${auth.organizationId}/${run.projectId}/${workflowRunId}/${artifactId}/1`;
-  const contentType = request.headers.get("content-type") || "application/octet-stream";
   await env.ARTIFACTS.put(storageKey, data, {
     httpMetadata: { contentType },
     customMetadata: { contentHash, artifactType, workflowRunId },
@@ -92,6 +112,8 @@ export async function downloadArtifact(
       "Content-Disposition": `attachment; filename="artifact-${artifactId}"`,
       "ETag": artifact.contentHash,
       "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });
 }
@@ -182,6 +204,8 @@ export async function downloadNodeOutput(
       "Content-Type": "application/json; charset=utf-8",
       "Content-Disposition": `attachment; filename="${output.nodeKey}-output.json"`,
       "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });
 }
