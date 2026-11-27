@@ -58,6 +58,7 @@ import {
   issueAgentExecutionToken,
   listProjectRoomMembers,
   listRoomMessages,
+  submitRoomMessage,
   listRoomWorkflowRuns,
   listProjectRooms,
   listProjects,
@@ -360,6 +361,11 @@ const worker = {
       const auth = await requireUser(request, env, corsHeaders);
       if (auth instanceof Response) return auth;
       return listRoomMessages(env, auth, decodeURIComponent(roomMessagesMatch[1]));
+    }
+    if (roomMessagesMatch && request.method === "POST") {
+      const auth = await requireUser(request, env, corsHeaders);
+      if (auth instanceof Response) return auth;
+      return submitRoomMessage(request, env, auth, decodeURIComponent(roomMessagesMatch[1]));
     }
 
     const workflowEventMatch = /^\/workflow-runs\/([^/]+)\/events$/.exec(pathname);

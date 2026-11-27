@@ -2,6 +2,9 @@
 
 更新日期：2026-11-27
 
+> 版本状态：暂缓启用。当前生产版本使用固定 `user_local / org_local / owner` 身份，
+> 不展示登录页，优先开发 Agent 市场、创建 Agent、群聊和工作流。本文保留为后续恢复 OIDC 时的实施记录。
+
 ## 决策记录
 
 ### 问：MVP 选择什么认证方案？
@@ -31,12 +34,15 @@ Application Type: Single Page Application
 
 ```text
 Allowed Callback URLs:
+https://market.twin-ai.online/auth/callback
 https://agents-market.pages.dev/auth/callback
 
 Allowed Logout URLs:
+https://market.twin-ai.online
 https://agents-market.pages.dev/
 
 Allowed Web Origins:
+https://market.twin-ai.online
 https://agents-market.pages.dev
 ```
 
@@ -130,10 +136,10 @@ OIDC_HS256_SECRET
 
 ## 当前阻塞
 
-代码、配置模板和测试已准备好。生产激活仍需要甲方在 Auth0 创建租户、SPA 与 API，并提供 Issuer、Client ID 和 Audience，随后重新构建 Pages、部署 Worker并完成一次真实登录验证。
+当前不激活 Auth0。恢复登录时，需要创建 Auth0 API、填写 Issuer/Client ID/Audience，重新构建 Pages、部署 Worker，并完成一次真实登录验证。
 
 ## 本地静态身份模式
 
-本地 MVP 不需要伪造 Auth0。前端使用 `VITE_AUTH_MODE=local`，后端 `wrangler dev --env local` 使用 `AUTH_MODE=disabled`，二者共同提供固定的 `user_local / org_local / owner` 身份。
+当前单用户 MVP 不需要伪造 Auth0。前端使用 `VITE_AUTH_MODE=local`，后端使用 `AUTH_MODE=disabled`，二者共同提供固定的 `user_local / org_local / owner` 身份。
 
-Issuer、Client ID 和 Audience 的静态示例只能验证配置格式，无法完成 OIDC Discovery、授权码交换和签名验证，因此不能把它们当成生产 OIDC 已完成。生产构建默认要求 `oidc`；缺少 Auth0 参数时会显示配置错误，不会静默降级为匿名 Owner。
+Issuer、Client ID 和 Audience 的静态示例只能验证配置格式，无法完成 OIDC Discovery、授权码交换和签名验证，因此不能把它们当成生产 OIDC 已完成。恢复多用户版本时必须显式把前后端切换回 `oidc`，不能与固定 Owner 模式混用。

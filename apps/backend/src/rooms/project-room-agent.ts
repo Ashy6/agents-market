@@ -26,11 +26,22 @@ type ProjectRoomState = {
   workflowProgress: number;
 };
 
-type UserRoomMessage = {
+export type UserRoomMessage = {
   type: "user-message";
   messageId: string;
   text: string;
   mentions: string[];
+};
+
+export type SubmittedRoomMessage = {
+  accepted: boolean;
+  messageId: string;
+  senderId: string;
+  text: string;
+  mentions: string[];
+  createdAt: string;
+  currentAgentId: string | null;
+  automationEnabled: boolean;
 };
 
 export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
@@ -64,10 +75,16 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
   private async processTurnLoop(): Promise<void> {
     while (this.state.activeTurnPlan) {
       if (!getRoomChatPolicy(this.env).enabled) {
-        this.setState({ ...this.state, processingTurn: null });
+        const pausedMessageId = this.state.activeTurnPlan.messageId;
+        this.setState({
+          ...this.state,
+          activeTurnPlan: null,
+          pendingTurnPlans: [],
+          processingTurn: null,
+        });
         this.broadcast(JSON.stringify({
           type: "room.automation-paused",
-          messageId: this.state.activeTurnPlan.messageId,
+          messageId: pausedMessageId,
           reason: "群聊自动回复尚未启用",
         }));
         return;
@@ -180,6 +197,85 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
     this.ensureTurnLoop();
   }
 
+  async submitUserMessage(message: UserRoomMessage, senderId: string): Promise<SubmittedRoomMessage> {
+    if (
+      message.type !== "user-message" ||
+      typeof message.messageId !== "string" ||
+      !message.messageId.trim() ||
+      typeof message.text !== "string" ||
+      !message.text.trim() ||
+      message.text.length > 20_000 ||
+      !Array.isArray(message.mentions) ||
+      !message.mentions.every((mention) => typeof mention === "string")
+    ) {
+      throw new Error("Invalid room message");
+    }
+    const plan = createAgentTurnPlan({
+      messageId: message.messageId,
+      mentions: message.mentions,
+      members: this.state.members,
+    });
+    const automationEnabled = getRoomChatPolicy(this.env).enabled;
+    const pending = this.state.pendingTurnPlans ?? [];
+    if (automationEnabled && pending.length >= 100) {
+      throw new Error("群聊待回复消息过多，请稍后重试");
+    }
+    let accepted = true;
+    const createdAt = new Date().toISOString();
+    if (this.env.DB) {
+      const inserted = await this.env.DB.prepare(
+        `INSERT INTO chat_messages
+          (id, room_id, sender_type, sender_id, content_json, reply_to_id, idempotency_key, created_at)
+         VALUES (?1, ?2, 'user', ?3, ?4, NULL, ?5, ?6)
+         ON CONFLICT(room_id, idempotency_key) DO NOTHING`,
+      ).bind(
+        message.messageId,
+        this.name,
+        senderId,
+        JSON.stringify({ text: message.text.trim(), mentions: message.mentions }),
+        message.messageId,
+        createdAt,
+      ).run();
+      accepted = (inserted.meta.changes ?? 0) === 1;
+    }
+
+    const result: SubmittedRoomMessage = {
+      accepted,
+      messageId: message.messageId,
+      senderId,
+      text: message.text.trim(),
+      mentions: message.mentions,
+      createdAt,
+      currentAgentId: currentTurnAgent(plan),
+      automationEnabled,
+    };
+    if (!accepted) return result;
+
+    if (automationEnabled) {
+      this.setState({
+        ...this.state,
+        ...enqueueAgentTurn({ activeTurnPlan: this.state.activeTurnPlan, pendingTurnPlans: pending }, plan),
+      });
+    }
+    this.broadcast(JSON.stringify({
+      type: "room.user-message",
+      roomId: this.name,
+      message: { ...message, text: result.text, senderId, createdAt },
+      turnPlan: plan,
+      currentAgentId: result.currentAgentId,
+    }));
+    if (automationEnabled) {
+      this.ensureTurnLoop();
+    } else {
+      this.broadcast(JSON.stringify({
+        type: "room.automation-paused",
+        messageId: message.messageId,
+        reason: "消息已保存；群聊自动回复尚未启用",
+      }));
+    }
+    return result;
+  }
+
   onConnect(connection: Connection<RoomConnectionState>, context: ConnectionContext) {
     const userId = context.request.headers.get("x-agents-market-user-id");
     const organizationId = context.request.headers.get("x-agents-market-organization-id");
@@ -201,59 +297,11 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
       connection.send(JSON.stringify({ type: "error", error: "Room message must be valid JSON" }));
       return;
     }
-    if (
-      message.type !== "user-message" ||
-      typeof message.messageId !== "string" ||
-      typeof message.text !== "string" ||
-      !Array.isArray(message.mentions)
-    ) {
-      connection.send(JSON.stringify({ type: "error", error: "Invalid room message" }));
-      return;
-    }
     try {
-      const plan = createAgentTurnPlan({
-        messageId: message.messageId,
-        mentions: message.mentions,
-        members: this.state.members,
-      });
-      const pending = this.state.pendingTurnPlans ?? [];
-      if (pending.length >= 100) throw new Error("群聊待回复消息过多，请稍后重试");
-      let accepted = true;
-      const createdAt = new Date().toISOString();
-      if (this.env.DB) {
-        const inserted = await this.env.DB.prepare(
-          `INSERT INTO chat_messages
-            (id, room_id, sender_type, sender_id, content_json, reply_to_id, idempotency_key, created_at)
-           VALUES (?1, ?2, 'user', ?3, ?4, NULL, ?5, ?6)
-           ON CONFLICT(room_id, idempotency_key) DO NOTHING`,
-        ).bind(
-          message.messageId,
-          this.name,
-          connection.state?.userId ?? "unknown",
-          JSON.stringify({ text: message.text, mentions: message.mentions }),
-          message.messageId,
-          createdAt,
-        ).run();
-        accepted = (inserted.meta.changes ?? 0) === 1;
-      }
-
-      if (!accepted) {
+      const result = await this.submitUserMessage(message, connection.state?.userId ?? "unknown");
+      if (!result.accepted) {
         connection.send(JSON.stringify({ type: "room.message-duplicate", messageId: message.messageId }));
-        return;
       }
-      this.setState({
-        ...this.state,
-        ...enqueueAgentTurn({ activeTurnPlan: this.state.activeTurnPlan, pendingTurnPlans: pending }, plan),
-      });
-
-      this.broadcast(JSON.stringify({
-        type: "room.user-message",
-        roomId: this.name,
-        message: { ...message, senderId: connection.state?.userId ?? "unknown", createdAt },
-        turnPlan: plan,
-        currentAgentId: currentTurnAgent(plan),
-      }));
-      this.ensureTurnLoop();
     } catch (error) {
       connection.send(JSON.stringify({
         type: "error",

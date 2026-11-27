@@ -7,8 +7,8 @@ compatibility_flags = ["nodejs_compat"]
 upload_source_maps = true
 
 [vars]
-AUTH_MODE = "oidc"
-CORS_ORIGIN = "https://agents-market.pages.dev,https://market.rowlandw3ai.shop"
+AUTH_MODE = "disabled"
+CORS_ORIGIN = "https://market.twin-ai.online,https://agents-market.pages.dev,https://market.rowlandw3ai.shop"
 AUTO_AGENT_EXECUTION = "disabled"
 AUTO_AGENT_ALLOWED_PROVIDERS = ""
 AUTO_AGENT_MAX_PARALLEL = "2"

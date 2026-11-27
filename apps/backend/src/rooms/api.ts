@@ -94,6 +94,80 @@ export async function listRoomMessages(
   return response({ items });
 }
 
+export async function submitRoomMessage(
+  request: Request,
+  env: Env,
+  auth: UserAuthContext,
+  roomId: string,
+): Promise<Response> {
+  if (!env.DB || !env.ProjectRoomAgent) {
+    return response({ error: "D1 and ProjectRoomAgent bindings are required" }, 503);
+  }
+  const access = await getRoomAccess(env.DB, roomId, auth.userId);
+  if (!access || access.organizationId !== auth.organizationId) {
+    return response({ error: "Room not found" }, 404);
+  }
+  if (access.role === "viewer") {
+    return response({ error: "Viewer role cannot send room messages" }, 403);
+  }
+  const body = await jsonObject(request);
+  const text = typeof body?.text === "string" ? body.text.trim() : "";
+  const mentions = Array.isArray(body?.mentions)
+    ? [...new Set(body.mentions.filter((mention): mention is string => typeof mention === "string" && mention.length > 0))]
+    : [];
+  const requestedMessageId = typeof body?.messageId === "string" ? body.messageId.trim() : "";
+  if (!text) return response({ error: "Message text is required" }, 400);
+  if (text.length > 20_000) return response({ error: "Message text is too long" }, 413);
+  if (mentions.length === 0) return response({ error: "At least one mention is required" }, 400);
+  if (requestedMessageId.length > 128) return response({ error: "messageId is too long" }, 400);
+  try {
+    const result = await env.ProjectRoomAgent.getByName(roomId).submitUserMessage({
+      type: "user-message",
+      messageId: requestedMessageId || crypto.randomUUID(),
+      text,
+      mentions,
+    }, auth.userId);
+    let persistedMessage = {
+      id: result.messageId,
+      senderType: "user",
+      senderId: result.senderId,
+      text: result.text,
+      replyToId: null as string | null,
+      createdAt: result.createdAt,
+    };
+    if (!result.accepted) {
+      const existing = await env.DB.prepare(
+        `SELECT id, sender_id AS senderId, content_json AS contentJson,
+                reply_to_id AS replyToId, created_at AS createdAt
+           FROM chat_messages WHERE room_id = ?1 AND idempotency_key = ?2`,
+      ).bind(roomId, result.messageId).first<{
+        id: string; senderId: string; contentJson: string; replyToId: string | null; createdAt: string;
+      }>();
+      if (existing) {
+        let existingText = "";
+        try {
+          const content = JSON.parse(existing.contentJson) as Record<string, unknown>;
+          existingText = typeof content.text === "string" ? content.text : "";
+        } catch { /* keep empty text for malformed legacy rows */ }
+        persistedMessage = {
+          id: existing.id,
+          senderType: "user",
+          senderId: existing.senderId,
+          text: existingText,
+          replyToId: existing.replyToId,
+          createdAt: existing.createdAt,
+        };
+      }
+    }
+    return response({
+      ...result,
+      message: persistedMessage,
+    }, result.accepted ? 201 : 200);
+  } catch (error) {
+    return response({ error: error instanceof Error ? error.message : "Unable to route room message" }, 400);
+  }
+}
+
 export async function listProjectRoomMembers(
   env: Env,
   auth: UserAuthContext,

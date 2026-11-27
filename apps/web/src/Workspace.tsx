@@ -114,6 +114,12 @@ function appendUniqueMessage(current: ChatMessage[], message: ChatMessage): Chat
   return current.some((item) => item.id === message.id) ? current : [...current, message]
 }
 
+function mergeMessages(current: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
+  const merged = new Map(incoming.map((message) => [message.id, message]))
+  current.forEach((message) => merged.set(message.id, message))
+  return [...merged.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+}
+
 const statusColor: Record<string, string> = {
   succeeded: 'bg-emerald-500 text-white',
   running: 'bg-blue-500 text-white',
@@ -322,11 +328,7 @@ export default function Workspace() {
         return response.json() as Promise<{ items: ChatMessage[] }>
       })
       .then(({ items }) => {
-        if (!cancelled) setMessages((current) => {
-          const merged = new Map(items.map((message) => [message.id, message]))
-          current.forEach((message) => merged.set(message.id, message))
-          return [...merged.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-        })
+        if (!cancelled) setMessages((current) => mergeMessages(current, items))
       })
       .catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : '加载群聊历史失败') })
     void authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/socket-token`, { method: 'POST' })
@@ -341,7 +343,7 @@ export default function Workspace() {
         socketUrl.protocol = backend.protocol === 'https:' ? 'wss:' : 'ws:'
         socketUrl.searchParams.set('socket_token', token)
         const socket = new WebSocket(socketUrl)
-        socket.onopen = () => setSocketStatus('open')
+        socket.onopen = () => { setSocketStatus('open'); setChatNotice('') }
         socket.onmessage = (event) => {
           try {
             const incoming = JSON.parse(event.data) as RoomEvent
@@ -387,13 +389,35 @@ export default function Workspace() {
             }
           } catch { /* ignore malformed */ }
         }
-        socket.onerror = () => { setSocketStatus('error'); setError('群聊 WebSocket 连接失败') }
+        socket.onerror = () => {
+          setSocketStatus('error')
+          setChatNotice('实时连接不可用，已自动切换为兼容模式；消息仍可正常发送和同步。')
+        }
         socket.onclose = () => setSocketStatus((current) => current === 'error' ? current : 'disconnected')
         socketRef.current = socket
       })
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '群聊连接失败'))
+      .catch(() => {
+        setSocketStatus('error')
+        setChatNotice('实时连接不可用，已自动切换为兼容模式；消息仍可正常发送和同步。')
+      })
     return () => { cancelled = true; socketRef.current?.close() }
   }, [apiBase, chatApi, roomId])
+
+  useEffect(() => {
+    if (!roomId || socketStatus === 'open') return
+    let cancelled = false
+    const refreshMessages = async () => {
+      try {
+        const response = await authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/messages`)
+        if (!response.ok) return
+        const data = await response.json() as { items: ChatMessage[] }
+        if (!cancelled) setMessages((current) => mergeMessages(current, data.items))
+      } catch { /* keep the existing messages and retry on the next interval */ }
+    }
+    void refreshMessages()
+    const timer = window.setInterval(() => void refreshMessages(), 3000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [apiBase, roomId, socketStatus])
 
   useEffect(() => {
     if (!workflowRunId) return
@@ -713,20 +737,40 @@ export default function Workspace() {
     setAgentBudget(data)
   }
 
-  const sendMessage = () => {
+  const sendMessage = async () => {
     const text = input.trim()
-    if (!text) return
-    if (socketRef.current?.readyState !== WebSocket.OPEN) {
-      setError('群聊尚未连接，请等待连接成功后重试')
+    if (!text || !roomId) return
+    const messageId = crypto.randomUUID()
+    if (socketRef.current?.readyState === WebSocket.OPEN) {
+      socketRef.current.send(JSON.stringify({
+        type: 'user-message',
+        messageId,
+        text,
+        mentions: [target],
+      }))
+      setChatNotice('')
+      setInput('')
       return
     }
-    socketRef.current.send(JSON.stringify({
-      type: 'user-message',
-      messageId: crypto.randomUUID(),
-      text,
-      mentions: [target],
-    }))
-    setChatNotice('')
+    setError('')
+    const response = await authFetch(`${apiBase}/rooms/${encodeURIComponent(roomId)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId, text, mentions: [target] }),
+    })
+    const data = await response.json().catch(() => null) as {
+      error?: string
+      message?: ChatMessage
+      automationEnabled?: boolean
+    } | null
+    if (!response.ok || !data?.message) {
+      setError(data?.error || '发送群聊消息失败')
+      return
+    }
+    setMessages((current) => appendUniqueMessage(current, data.message!))
+    setChatNotice(data.automationEnabled
+      ? '消息已通过兼容模式发送，Agent 回复会自动同步。'
+      : '消息已保存；自动 Agent 回复当前保持关闭，启用模型执行后会恢复。')
     setInput('')
   }
 
@@ -856,10 +900,10 @@ export default function Workspace() {
             <select aria-label="选择提及对象" value={target} onChange={(event) => setTarget(event.target.value)} className="am-input max-w-36">
               <option value="all">@all</option>{agents.filter((agent) => selectedAgents.includes(agent.id)).map((agent) => <option key={agent.id} value={agent.id}>@{agent.name}</option>)}
             </select>
-            <input value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') sendMessage() }} placeholder="输入消息，仅被 @ 的 Agent 会进入发言队列" className="am-input min-w-0 flex-1" />
-            <button onClick={sendMessage} disabled={socketStatus !== 'open' || !input.trim()} className="am-button-accent">发送</button>
+            <input value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void sendMessage() }} placeholder="输入消息，仅被 @ 的 Agent 会进入发言队列" className="am-input min-w-0 flex-1" />
+            <button onClick={() => void sendMessage()} disabled={!roomId || !input.trim()} className="am-button-accent">发送</button>
           </div>
-          <div className="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500"><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${socketStatus === 'open' ? 'bg-emerald-500' : socketStatus === 'error' ? 'bg-red-500' : 'bg-amber-400'}`} />群聊连接：{socketStatus}</div>
+          <div className="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500"><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${socketStatus === 'open' ? 'bg-emerald-500' : socketStatus === 'error' ? 'bg-blue-500' : 'bg-amber-400'}`} />群聊连接：{socketStatus === 'open' ? '实时模式' : socketStatus === 'error' ? '兼容模式' : socketStatus === 'connecting' ? '连接中' : '未连接'}</div>
         </section>
         <section className="am-scrollbar min-h-[500px] overflow-auto bg-slate-50/80 p-4 sm:p-5 lg:min-h-0">
           <div className="am-card sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-3 p-3.5 backdrop-blur">
