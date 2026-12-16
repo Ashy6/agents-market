@@ -5,6 +5,12 @@
 - 前端只负责 UI、消息状态、读取流式输出
 - 后端负责鉴权/业务逻辑/调用大模型，并把流通过 HTTP 返回给前端
 
+## 多智能体协作流程
+
+![多智能体协作流程图：从需求分析、团队组建、并行开发到验收交付](./docs/multi-agent-workflow.svg)
+
+[查看原尺寸流程图（SVG）](./docs/multi-agent-workflow.svg)
+
 ## 目录结构
 
 - [apps/web](file:///Users/ashy/Documents/code/agents-market/apps/web)：React + Vite 前端（默认 `http://localhost:5173`）
