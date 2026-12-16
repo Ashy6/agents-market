@@ -70,7 +70,7 @@ function App() {
   const example = new URLSearchParams(window.location.search).get('demo')==='alex'
   const [drafts,setDrafts]=useState(readDrafts)
   const [saved,setSaved]=useState('')
-  const backendApiUrl = import.meta.env?.VITE_BACKEND_CHAT_API || '/api/chat'
+  const backendApiUrl = import.meta.env.VITE_BACKEND_CHAT_API || '/api/chat'
 
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null)
