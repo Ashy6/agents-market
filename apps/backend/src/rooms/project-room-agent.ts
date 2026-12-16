@@ -285,7 +285,8 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
         message.messageId,
         createdAt,
       ).run();
-      accepted = (inserted.meta.changes ?? 0) === 1;
+      // D1 counts the sequence trigger too. Only a conflict writes zero rows.
+      accepted = (inserted.meta.changes ?? 0) > 0;
     }
 
     const result: SubmittedRoomMessage = {

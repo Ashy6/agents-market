@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import { claimNodeRun, heartbeatNodeRun, recordNodeRunOutput } from "./node-runs";
+import { completeNodeRun, claimNodeRun, heartbeatNodeRun, recordNodeRunOutput } from "./node-runs";
 
 function database(changes: number, calls: Array<{ sql: string; values: unknown[] }>): D1Database {
   return {
@@ -30,6 +30,14 @@ describe("node run leases", () => {
     }));
     expect(calls[0].sql).toContain("version = ?5");
     expect(calls[0].sql).toContain("lease_expires_at < ?3");
+  });
+
+  test("counts a guarded node transition even when D1 includes trigger writes", async () => {
+    const input = { nodeRunId: "n", expectedVersion: 1, workerId: "agent" };
+    expect((await claimNodeRun(database(2, []), input))?.version).toBe(2);
+    for (const changes of [0, 1, 2]) {
+      expect(await completeNodeRun(database(changes, []), { ...input, expectedVersion: 2, output: {} })).toBe(changes > 0);
+    }
   });
 
   test("returns null when another worker won the claim", async () => {

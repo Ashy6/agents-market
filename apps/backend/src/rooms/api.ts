@@ -603,7 +603,7 @@ export async function sendWorkflowEvent(
         AND error_json IS NULL AND (?6='approval' OR EXISTS(SELECT 1 FROM workflow_events WHERE workflow_run_id=?2
           AND event_type='review.max_rounds_reached' AND json_extract(payload_json,'$.nodeKey')=?3))`)
       .bind(claim,runId,key,details.nodeRunId,details.version,type.startsWith("approval.")?"approval":"review").run();
-    if (gate.meta.changes !== 1) return response({error:"审批已处理、已暂停或版本过期"},409);
+    if (!gate.meta.changes) return response({error:"审批已处理、已暂停或版本过期"},409);
     releaseDecision = env.DB.prepare("UPDATE node_runs SET lease_owner=NULL WHERE id=?1 AND lease_owner=?2 AND version=?3")
       .bind(details.nodeRunId,claim,details.version);
     typeForDispatch += ":" + details.version;
@@ -724,7 +724,7 @@ export async function retryAutomaticReview(
             lease_owner = NULL, lease_expires_at = NULL, version = version + 1, updated_at = ?1
       WHERE id = ?2 AND status = 'blocked'`,
   ).bind(now, nodeRunId).run();
-  if (updated.meta.changes !== 1) return response({ error: "Review node changed; refresh and try again" }, 409);
+  if (!updated.meta.changes) return response({ error: "Review node changed; refresh and try again" }, 409);
   await env.DB.prepare(
     `INSERT INTO workflow_events
       (id, workflow_run_id, sequence_no, event_type, actor_type, actor_id, payload_json, created_at)

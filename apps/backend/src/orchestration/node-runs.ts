@@ -26,7 +26,8 @@ export async function claimNodeRun(
         AND (status = 'ready' OR (status = 'running' AND lease_expires_at < ?3))`,
   ).bind(input.workerId, leaseExpiresAt, now.toISOString(), input.nodeRunId, input.expectedVersion).run();
 
-  if (result.meta.changes !== 1) return null;
+  // The primary key limits this to one node. Guard triggers add workflow writes to D1 changes.
+  if (!result.meta.changes) return null;
   return {
     id: input.nodeRunId,
     version: input.expectedVersion + 1,
@@ -47,7 +48,7 @@ export async function completeNodeRun(
             version = version + 1, completed_at = ?2, updated_at = ?2
       WHERE id = ?3 AND version = ?4 AND status = 'running' AND lease_owner = ?5`,
   ).bind(JSON.stringify(input.output), now, input.nodeRunId, input.expectedVersion, input.workerId).run();
-  return result.meta.changes === 1;
+  return result.meta.changes > 0;
 }
 
 export async function heartbeatNodeRun(

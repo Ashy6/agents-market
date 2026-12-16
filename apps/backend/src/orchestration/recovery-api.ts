@@ -325,7 +325,7 @@ export async function recoverStuckWorkflowNodes(env: Env): Promise<RecoveryMaint
               version = version + 1, updated_at = ?3
         WHERE id = ?4 AND lease_expires_at <= ?3 AND status IN ('running', 'reviewing')`,
     ).bind(nextStatus, error, now, node.id).run();
-    if (updated.meta.changes !== 1) continue;
+    if (!updated.meta.changes) continue;
     await env.DB.prepare(
       `UPDATE agent_execution_attempts SET status = 'failed', error_code = 'lease_expired',
               error_message = 'Execution lease expired before completion', completed_at = ?1
@@ -382,7 +382,7 @@ export async function releaseExpiredNodeLease(
             version = version + 1, updated_at = ?2
       WHERE id = ?3 AND lease_expires_at <= ?2 AND status IN ('running', 'reviewing')`,
   ).bind(nextStatus, now, node.id).run();
-  if (updated.meta.changes !== 1) return response({ error: "Lease changed before it could be released" }, 409);
+  if (!updated.meta.changes) return response({ error: "Lease changed before it could be released" }, 409);
   await eventStatement(env, runId, "node.lease-released", auth.userId, {
     nodeKey: node.nodeKey, nodeRunId: node.id, previousOwner: node.leaseOwner,
   }, now).run();
@@ -435,7 +435,7 @@ export async function manuallyCompleteNode(
       WHERE id = ?3 AND version = ?4 AND status IN ('ready', 'running', 'failed')
         AND (lease_expires_at IS NULL OR lease_expires_at <= ?2)`,
   ).bind(JSON.stringify(output), now, node.id, node.version).run();
-  if (updated.meta.changes !== 1) {
+  if (!updated.meta.changes) {
     return response({ error: "Node changed or was claimed before manual completion" }, 409);
   }
   await eventStatement(
