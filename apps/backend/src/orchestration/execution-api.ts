@@ -1,3 +1,4 @@
+import { workflowEventType } from "../workflows/event-type";
 import type { Env } from "../api";
 import type { WorkflowGraph } from "./software-development";
 import { claimNodeRun, heartbeatNodeRun, recordNodeRunOutput } from "./node-runs";
@@ -272,7 +273,7 @@ export async function completeNodeExecution(
   try {
     const workflow = await env.PROJECT_WORKFLOW.get(runId);
     await workflow.sendEvent({
-      type: eventType,
+      type: workflowEventType(eventType),
       payload: {
         output: body?.output,
         summary: typeof body?.summary === "string" ? body.summary : undefined,

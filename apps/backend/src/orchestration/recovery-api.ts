@@ -1,3 +1,4 @@
+import { workflowEventType } from "../workflows/event-type";
 import type { Env } from "../api";
 import type { UserAuthContext } from "../auth";
 import { calculateWorkflowProgress, type NodeStatus, type WorkflowGraph, type WorkflowNodeDefinition } from "./software-development";
@@ -448,7 +449,7 @@ export async function manuallyCompleteNode(
   ).run();
   try {
     await (await env.PROJECT_WORKFLOW.get(runId)).sendEvent({
-      type: eventType,
+      type: workflowEventType(eventType),
       payload: {
         output,
         summary: typeof body?.summary === "string" ? body.summary.slice(0, 2000) : undefined,

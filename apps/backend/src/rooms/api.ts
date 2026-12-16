@@ -1,3 +1,4 @@
+import { workflowEventType } from "../workflows/event-type";
 import { MODEL_LIST } from "../data/list";
 import { buildPlan } from "../orchestration/planner";
 import { enabled } from "../lib/ai/availability";
@@ -668,7 +669,7 @@ export async function sendWorkflowEvent(
   }
   try {
     const instance = await env.PROJECT_WORKFLOW.get(runId);
-    await instance.sendEvent({ type: typeForDispatch, payload });
+    await instance.sendEvent({ type: workflowEventType(typeForDispatch), payload });
   } catch {
     await releaseDecision?.run();
     return response({error:"审批事件发送未确认，请刷新状态"},503);

@@ -28,7 +28,8 @@ test("PRD rejection, branch rework, three-way join and unchanged delivery", asyn
     const engine = new ProjectWorkflow({} as never,{DB} as never);
     const step = {
       do: async (_:string, fn:()=>unknown)=>fn(),
-      waitForEvent: async (_:string,{type}:{type:string})=>{
+      waitForEvent: async (_:string,{type:wire}:{type:string})=>{
+        const type=Buffer.from(wire.slice(1),"base64url").toString();
         expect(seen.has(type)).toBe(false);
         seen.add(type);
         const [action,key]=type.split(":");
@@ -49,7 +50,7 @@ test("PRD rejection, branch rework, three-way join and unchanged delivery", asyn
           expect((await submit("owner",0)).status).toBe(409);
           const responses=await Promise.all([submit("owner"),submit("owner")]);
           expect(responses.map(r=>r.status).sort()).toEqual([202,409]);
-          expect(sent.map(e=>e.type)).toEqual([type]);
+          expect(sent.map(e=>e.type)).toEqual([wire]);
           return sent[0];
         }
         return {payload:{actorId:"test",decision:reject?"rejected":"approved",reason:"test"}};

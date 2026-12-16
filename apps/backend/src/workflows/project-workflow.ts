@@ -1,3 +1,4 @@
+import { workflowEventType } from "../workflows/event-type";
 import { descendantNodeKeys } from "../orchestration/recovery-api";
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import type { Env } from "../api";
@@ -122,7 +123,7 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
       return { nodeKey };
     });
     const event = await step.waitForEvent<NodeCompletionPayload>(`${nodeKey}-${suffix}-completed`, {
-      type: `node.completed:${nodeKey}:${suffix}`,
+      type: workflowEventType(`node.completed:${nodeKey}:${suffix}`),
       timeout: "7 days",
     });
     await step.do(`${nodeKey}-${suffix}-commit`, async () => {
@@ -147,7 +148,7 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
         return { nodeKey, round, version };
       });
       const event = await step.waitForEvent<DecisionPayload>(`${nodeKey}-round-${round}-decision`, {
-        type: `approval.decision:${nodeKey}:${waiting.version}`,
+        type: workflowEventType(`approval.decision:${nodeKey}:${waiting.version}`),
         timeout: "30 days",
       });
       await step.do(`${nodeKey}-round-${round}-audit`,async()=>{
@@ -210,7 +211,7 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
         return { round };
       });
       const event = await step.waitForEvent<DecisionPayload>(`${reviewNode}-round-${round}-result`, {
-        type: `review.result:${reviewNode}:${round}`,
+        type: workflowEventType(`review.result:${reviewNode}:${round}`),
         timeout: "7 days",
       });
       await step.do(`${reviewNode}-round-${round}-record`, async () => {
@@ -273,7 +274,7 @@ export class ProjectWorkflow extends WorkflowEntrypoint<Env, ProjectWorkflowPara
       return { blocked: true, version };
     });
     const override = await step.waitForEvent<DecisionPayload>(`${reviewNode}-owner-override${offset ? "-"+offset : ""}`, {
-      type: `review.owner-decision:${reviewNode}:${blocked.version}`,
+      type: workflowEventType(`review.owner-decision:${reviewNode}:${blocked.version}`),
       timeout: "30 days",
     });
     if (override.payload.decision !== "approved") throw new Error(`${reviewNode} stopped after ${maxRounds} rounds`);

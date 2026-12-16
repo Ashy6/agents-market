@@ -449,6 +449,16 @@ async function executeCandidate(
       candidate.runId,
       candidate.nodeRunId,
     );
+    if (completion.status === 503) {
+      const saved = await completion.json<{ retryVersion?: number }>();
+      if (saved.retryVersion === claimed.claim.version + 1) {
+        // Output is durable. Never spend more tokens to retry a notification.
+        await finishAttempt(env, attemptId, "failed", inputCharacters, text.length,
+          { code: "dispatch_failed", message: "产物已保存，完成事件发送失败，请人工核对后恢复" });
+        await releaseAfterFailure(env, candidate, workerId, saved.retryVersion, executionNo, executionNo, "dispatch_failed");
+        return "failed";
+      }
+    }
     if (!completion.ok) throw new Error(`completion_rejected:${completion.status}`);
     await finishAttempt(env, attemptId, "succeeded", inputCharacters, text.length);
     return "succeeded";

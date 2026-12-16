@@ -43,7 +43,8 @@ test.each([["",13],["frontend",18],["technical_design",24],["prd",26]] as const)
     expect(run.id).toBeTruthy();
     let drain=Promise.resolve();
     const step={do:async(_:string,fn:()=>unknown)=>fn(),waitForEvent:async(_:string,{type}:{type:string})=>{
-      const [action,key,version]=type.split(":");
+      expect(type).toMatch(/^[a-zA-Z0-9_-]{1,100}$/);
+      const [action,key,version]=Buffer.from(type.slice(1),"base64url").toString().split(":");
       if(action==="approval.decision"){
         expect(db.prepare("SELECT active_since FROM workflow_runs").get()?.active_since).toBeNull();
         const node=db.prepare("SELECT id FROM node_runs WHERE node_key=? ORDER BY attempt DESC LIMIT 1").get(key);
