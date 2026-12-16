@@ -518,6 +518,7 @@ export async function handleGateway(
     return error(429, reservation, "Global model concurrency limit would be exceeded.", "budget_error");
   }
 
+  let metering = false;
   try {
     const result = selectedModel.provider === "cloudflare" ? await (async () => {
       if (!env.AI) throw new Error("Missing Workers AI binding");
@@ -542,6 +543,7 @@ export async function handleGateway(
       timeout: 60_000,
       abortSignal: request.signal,
     });
+    metering = true;
     const { inputTokens, outputTokens, totalTokens } = result.usage;
     const details = result.usage as {inputTokenDetails?:{cacheReadTokens?:number};outputTokenDetails?:{reasoningTokens?:number};raw?:Record<string,unknown>};
     const bounded = (n:unknown,limit=0)=> typeof n==="number" && Number.isSafeInteger(n) && n>=0 ? Math.min(n,limit) : 0;
@@ -599,8 +601,22 @@ export async function handleGateway(
         maximum_cost_usd: microusdToUsd(maximumCostMicrousd),
       },
     }, { headers });
-  } catch {
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : "";
+    // Never return raw provider messages: they can include request content.
+    if (metering) {
+      // Keep the reservation until expiry if usage persistence was not confirmed.
+      return error(503, "usage_record_failed", "模型已返回，计量写入未确认，请核对用量。", "server_error");
+    }
     await releaseBudget(env, requestId);
+    if (message === "inference_timeout") return error(504, "inference_timeout", "模型响应超时。", "server_error");
+    if (message === "Empty model response") return error(502, "empty_output", "模型返回了空内容。", "server_error");
+    if (selectedModel.provider === "cloudflare") {
+      const code = message.match(/(?:^|\b)(3\d{3})\b/)?.[1] ?? "unknown";
+      const quota = /quota|neuron|daily limit|free tier/i.test(message);
+      return error(quota ? 429 : 502, quota ? "provider_budget_exceeded" : "workers_ai_error",
+        (quota ? "Workers AI 可用额度不足" : "Workers AI 推理失败") + " (" + code + ")", "server_error");
+    }
     return error(502, "upstream_error", "The model provider could not complete the request.", "server_error");
   }
 }

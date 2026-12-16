@@ -124,3 +124,13 @@ test("guest traffic cannot use paid providers even when keys and allowlists exis
     expect((await call("/v1/chat/completions",{...completion,model},undefined,config)).ok).toBe(false);
   }
 });
+
+test("classifies Workers AI quota failures without exposing provider text", async () => {
+  const config = { ...env, VERIFIED_TEXT_MODELS: "cf-llama-31-fast",
+    AI: { run: async () => { throw new Error("3036 daily free tier quota secret-value"); } } as unknown as Env["AI"] };
+  const response = await call("/v1/chat/completions", { ...completion, model: "cf-llama-31-fast" }, undefined, config);
+  const text = await response.text();
+  expect(text).toContain("provider_budget_exceeded");
+  expect(text).not.toContain("secret-value");
+  expect(response.status).toBe(429);
+});
