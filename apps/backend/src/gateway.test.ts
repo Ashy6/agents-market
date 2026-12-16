@@ -93,3 +93,34 @@ test("returns a gateway error without exposing upstream error details", async ()
   expect(response.status).toBe(502);
   expect(await response.text()).not.toContain("private upstream detail");
 });
+
+test("Workers AI only exposes bound routes and returns text via the budgeted chat API",async()=>{
+  const config={...env,VERIFIED_TEXT_MODELS:"cf-llama-31-fast"};
+  expect(await (await call("/api/models",undefined,undefined,config)).json()).toMatchObject({items:[]});
+  const run=jest.fn(async()=>({response:"收到",usage:{prompt_tokens:10,completion_tokens:2}}));
+  const bound={...config,AI:{run} as unknown as Ai};
+  expect(await (await call("/api/models",undefined,undefined,bound)).json()).toMatchObject({items:[{modelId:"cf-llama-31-fast"}]});
+  const res=await call("/api/chat",{agentId:"cf-llama-31-fast-14",messages:[{id:"a",role:"user",parts:[{type:"text",text:"你好"}]}]},undefined,bound);
+  expect(await res.text()).toContain("收到");
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+test.each([["gpt-5.4-mini","api.openai.com"],["deepseek-flash","api.deepseek.com"]])("explicitly enabled %s uses its own provider",async(model,host)=>{
+  const config={...env,DEEPSEEK_API_KEY:"test",VERIFIED_TEXT_MODELS:model,AUTO_AGENT_ALLOWED_PROVIDERS:"openai,deepseek"};
+  const list=await call("/api/models",undefined,undefined,config);
+  expect(await list.json()).toMatchObject({items:[{modelId:model,planning:true}]});
+  const mock=jest.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({id:"test",model,choices:[{index:0,message:{role:"assistant",content:"OK"},finish_reason:"stop"}],usage:{prompt_tokens:5,completion_tokens:1,total_tokens:6}}));
+  const result=await call("/v1/chat/completions",{...completion,model},undefined,config);
+  expect(result.status).toBe(200);
+  expect(new URL(String(mock.mock.calls[0][0])).hostname).toBe(host);
+  expect(JSON.parse(String(mock.mock.calls[0][1]?.body)).model).toBe(model);
+});
+
+test("guest traffic cannot use paid providers even when keys and allowlists exist",async()=>{
+  const config:Env={...env,AUTH_MODE:"guest",DEEPSEEK_API_KEY:"test",VERIFIED_TEXT_MODELS:"cf-llama-31-fast,gpt-5.4-mini,deepseek-flash",
+    AI:{run:async()=>({response:"ok"})} as unknown as Ai};
+  expect(await (await call("/v1/models",undefined,undefined,config)).json()).toMatchObject({data:[{id:"cf-llama-31-fast"}]});
+  for(const model of ["gpt-5.4-mini","deepseek-flash"]){
+    expect((await call("/v1/chat/completions",{...completion,model},undefined,config)).ok).toBe(false);
+  }
+});

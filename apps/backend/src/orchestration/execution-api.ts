@@ -100,15 +100,25 @@ async function completionEventType(
 async function executionContext(db: D1Database, runId: string, node: NodeExecutionRow) {
   const graph = parseJson(node.graphJson, null) as WorkflowGraph | null;
   const definition = graph?.nodes?.find((item) => item.key === node.nodeKey);
-  const dependencies = definition?.dependencies ?? [];
+  // Approval and review gates carry decisions, not the underlying deliverable.
+  const dependencies = new Set(definition?.dependencies ?? []);
+  for (const key of dependencies) {
+    const upstream = graph?.nodes.find(n=>n.key===key);
+    if (upstream && ["review","approval"].includes(upstream.kind)) {
+      for(const source of upstream.dependencies) dependencies.add(source);
+    }
+  }
   const outputs = await db.prepare(
     `SELECT node_key AS nodeKey, attempt, output_json AS outputJson
-       FROM node_runs WHERE workflow_run_id = ?1 AND output_json IS NOT NULL
+       FROM node_runs WHERE workflow_run_id = ?1 AND output_json IS NOT NULL AND status='succeeded'
+         AND attempt=(SELECT MAX(n.attempt) FROM node_runs n WHERE n.workflow_run_id=?1 AND n.node_key=node_runs.node_key)
        ORDER BY node_key ASC, attempt DESC`,
   ).bind(runId).all<OutputRow>();
   const latestOutputs = new Map<string, unknown>();
+  const versions: Record<string,number> = {};
   for (const output of outputs.results) {
     if (!latestOutputs.has(output.nodeKey)) {
+      if(dependencies.has(output.nodeKey)) versions[output.nodeKey]=output.attempt;
       latestOutputs.set(output.nodeKey, parseJson(output.outputJson, null));
     }
   }
@@ -117,7 +127,8 @@ async function executionContext(db: D1Database, runId: string, node: NodeExecuti
     attempt: node.attempt,
     agentRole: definition?.agentRole ?? null,
     input: parseJson(node.inputJson, {}),
-    dependencies: Object.fromEntries(dependencies.map((key) => [key, latestOutputs.get(key) ?? null])),
+    inputVersions: versions,
+    dependencies: Object.fromEntries([...dependencies].map((key) => [key, latestOutputs.get(key) ?? null])),
     assignedAgentId: node.assignedAgentId,
   };
 }
@@ -248,6 +259,7 @@ export async function completeNodeExecution(
   if (node.assignedAgentId !== agent.agentId) return response({ error: "Node is assigned to another Agent" }, 403);
   const eventType = await completionEventType(env.DB, runId, node.nodeKey);
   if (!eventType) return response({ error: "Node is not waiting for completion" }, 409);
+  if (node.controlState !== "active") return response({error:"Workflow is paused or cancelled"},409);
   const nextVersion = await recordNodeRunOutput(env.DB, {
     nodeRunId,
     expectedVersion: Number(expectedVersion),

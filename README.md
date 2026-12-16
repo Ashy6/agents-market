@@ -13,23 +13,23 @@
 
 ## 目录结构
 
-- [apps/web](file:///Users/ashy/Documents/code/agents-market/apps/web)：React + Vite 前端（默认 `http://localhost:5173`）
-- [apps/backend](file:///Users/ashy/Documents/code/agents-market/apps/backend)：Cloudflare Workers 后端（本地默认 `http://localhost:3300`）
-- [docs/qa](file:///Users/ashy/Documents/code/agents-market/docs/qa)：项目讨论沉淀的问答知识库
-- [docs/auth0-mvp-setup.md](file:///Users/ashy/Documents/code/agents-market/docs/auth0-mvp-setup.md)：Auth0 单用户 MVP 配置与实施记录
+- [apps/web](./apps/web)：React + Vite 前端（默认 `http://localhost:5173`）
+- [apps/backend](./apps/backend)：Cloudflare Workers 后端（本地默认 `http://localhost:3300`）
+- [docs/qa](./docs/qa)：项目讨论沉淀的问答知识库
+- [docs/auth0-mvp-setup.md](./docs/auth0-mvp-setup.md)：Auth0 单用户 MVP 配置与实施记录
 
 ## 环境变量
 
-### 当前单用户 MVP
+### 免登录访客工作区
 
-生产环境当前暂不启用用户登录：前端设置 `VITE_AUTH_MODE=local`，Worker 设置
-`AUTH_MODE=disabled`，所有业务请求使用固定的 `user_local / org_local / owner` 身份。
-该模式用于优先验证 Agent 市场、创建 Agent、项目群聊和工作流，不提供多用户隔离。
-群聊自动回复已在严格限流、预算和并发安全阀下启用；自动工作流执行仍保持关闭，避免公开站点被滥用产生模型费用。
+前后端使用配对的 `VITE_AUTH_MODE=guest` 和 `AUTH_MODE=guest`。浏览器持有随机凭证，服务端按其派生独立组织。清除站点数据后不能恢复访客工作区；请及时下载成果。旧 local/disabled 仅供本地开发，不要用于公开部署。
+
+访客推理仅允许 Workers AI，禁止回退到 OpenAI 或 DeepSeek。发布前先完成 [推理与访客上线检查](docs/guest-inference.md)，不要将应用预算当作云账户账单硬上限。
+
 生产前端为 `https://market.twin-ai.online`，Worker API 使用自定义域名
 `https://api.market.twin-ai.online`，避免客户端直接依赖 `workers.dev`。
 
-参考 [.env.example](file:///Users/ashy/Documents/code/agents-market/.env.example)。
+参考 [.env.example](./.env.example)。
 
 本地开发（Workers）：在 `apps/backend/.dev.vars` 配置环境变量（wrangler dev 会读取）。
 
@@ -99,7 +99,7 @@ npm run dev:web
 
 工作流编辑器支持自由拖拽坐标、依赖连线、自动排列和键盘微调，坐标随草稿/发布版本持久化。运行失败后可以从指定节点派生新实例，安全复用已完成的上游产出；定时维护对卡死租约自动恢复两次，第三次转入死信并等待甲方重试、人工完成或重新审查。
 
-工作台支持项目与工作流两级 Token/费用预算。Owner/Admin 可以配置软提示阈值和硬限制；模型网关会把并行调用的最大 Token 与预计费用原子预留，完成后再以真实用量结算，避免并发超支。详细接口见 [apps/backend/src/docs/API.md](file:///Users/ashy/Documents/code/agents-market/apps/backend/src/docs/API.md)。
+工作台支持项目与工作流两级 Token/费用预算。Owner/Admin 可以配置软提示阈值和硬限制；模型网关会把并行调用的最大 Token 与预计费用原子预留，完成后再以真实用量结算，避免并发超支。详细接口见 [apps/backend/src/docs/API.md](./apps/backend/src/docs/API.md)。
 
 工作台还提供可视化 DAG 编辑器。启动前可增删节点、设置依赖、Agent 角色、审批/审查、打回目标和并行组；服务端会拒绝环路、未知依赖和非法打回关系，并按拓扑层执行“层内并行、层间串行”。运行启动后 revision 冻结，避免编辑中的图污染正在执行的实例。
 

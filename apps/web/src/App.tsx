@@ -49,25 +49,58 @@ type ModelListResponse = {
   items: ModelListItem[]
 }
 
+type RoleDraft = { name: string; prompt: string; temperature: number }
+const draftKey = 'market.role-drafts.v1'
+const alex: RoleDraft = {
+  name: 'Alex · 产品经理',
+  prompt: '角色标识：product-manager\n你是待办应用项目的产品经理 Alex。先核对登录、存储、分类和截止日期，只追问未确认事项。经用户确认后输出版本化 PRD，列出用户故事、功能边界、异常和编号验收条件。覆盖增删改、完成状态、刷新保留和移动端体验。不得代替用户审批，不得虚构测试或开发结果。预算上限 2 美元，报价不明时先报告风险。',
+  temperature: 0.2,
+}
+function readDrafts(): RoleDraft[] {
+  try {
+    const values = JSON.parse(localStorage.getItem(draftKey) || '[]')
+    return Array.isArray(values) ? values.filter(d=>typeof d?.name==='string' && typeof d.prompt==='string' && Number.isFinite(d.temperature)) : []
+  } catch {return []}
+}
+function preview(messages: UIMessage[]) {
+  return messages[messages.length-1]?.parts.filter(p=>p.type==='text').map(p=>p.text).join(' ').slice(0,100) || ''
+}
+
 function App() {
+  const example = new URLSearchParams(window.location.search).get('demo')==='alex'
+  const [drafts,setDrafts]=useState(readDrafts)
+  const [saved,setSaved]=useState('')
   const backendApiUrl = import.meta.env?.VITE_BACKEND_CHAT_API || '/api/chat'
 
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null)
-  const [input, setInput] = useState('')
+  const active = useRef<string|null>(null)
+  const transcript = useRef<HTMLElement>(null)
+  const follow = useRef(true)
+  const [recent,setRecent] = useState<Record<string,{text:string,time:number,unread:boolean}>>({})
+  React.useLayoutEffect(()=>{
+    active.current=selectedAgentId
+    follow.current=true
+    if(selectedAgentId) setRecent(prev=>prev[selectedAgentId]?.unread ?
+      {...prev,[selectedAgentId]:{...prev[selectedAgentId],unread:false}} : prev)
+  },[selectedAgentId])
+  const [inputs, setInputs] = useState<Record<string,string>>({})
+  const input = inputs[selectedAgentId ?? ''] ?? ''
+  const setInput = (value:string) => setInputs(prev=>({...prev,[selectedAgentId ?? '']:value}))
+  const [recommendStatus, setRecommendStatus] = useState('')
   const [models, setModels] = useState<ModelListItem[]>([])
-  const [isCreateOpen, setIsCreateOpen] = useState(false)
+  const [isCreateOpen, setIsCreateOpen] = useState(example)
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null)
-  const [createName, setCreateName] = useState('')
+  const [createName, setCreateName] = useState(example?alex.name:'')
   const [createModelId, setCreateModelId] = useState('')
-  const [createSystemPrompt, setCreateSystemPrompt] = useState('')
-  const [createTemperature, setCreateTemperature] = useState(0.7)
+  const [createSystemPrompt, setCreateSystemPrompt] = useState(example?alex.prompt:'')
+  const [createTemperature, setCreateTemperature] = useState(example?alex.temperature:0.7)
   const [createError, setCreateError] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [isEditorExpanded, setIsEditorExpanded] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const [recommendQuery, setRecommendQuery] = useState('')
   const [isRecommending, setIsRecommending] = useState(false)
   const [recommendations, setRecommendations] = useState<Array<{ agent: Agent; score: number }>>([])
@@ -77,16 +110,34 @@ function App() {
   const [loadError, setLoadError] = useState('')
   const [loadRetry, setLoadRetry] = useState(0)
 
-  // Initialize chat
+  // Keep in-flight streams with their original contact, even while another is visible.
+  const [sessions] = useState(() => new Map<string, AIChat<UIMessage>>())
   const chat = useMemo(() => {
-    return new AIChat<UIMessage>({
+    const key = 'direct-v2:' + (selectedAgentId ?? '')
+    const existing = sessions.get(key)
+    if (existing) return existing
+    const session = new AIChat<UIMessage>({
+      id: key,
       transport: new DefaultChatTransport({ api: backendApiUrl, headers: authHeaders }),
-      messages: [],
+      messages: selectedAgentId ? loadConversationHistory(key).messages : [],
+      onFinish: ({messages}) => {
+        if (!selectedAgentId) return
+        const time=Date.now()
+        saveConversationHistory(key, {messages, updatedAt:time})
+        const unread=active.current!==selectedAgentId && messages[messages.length-1]?.role==='assistant'
+        setRecent(prev=>({...prev,[selectedAgentId]:{text:preview(messages),time,unread}}))
+      },
     })
-  }, [backendApiUrl])
+    sessions.set(key, session)
+    return session
+  }, [backendApiUrl, selectedAgentId, sessions])
 
-  const { messages, setMessages, sendMessage, status } = useChat({ chat })
+  const { messages, setMessages, sendMessage, status, error: chatError } = useChat({ chat })
   const isLoading = status === 'submitted' || status === 'streaming'
+
+  React.useLayoutEffect(()=>{
+    if (transcript.current && follow.current) transcript.current.scrollTop=transcript.current.scrollHeight
+  },[messages,selectedAgentId])
 
   // Load agents from backend
   useEffect(() => {
@@ -100,7 +151,13 @@ function App() {
         const data: AgentListResponse = await response.json()
         setAgents(data.items)
 
-        setSelectedAgentId(data.items[0]?.id || null)
+        const history:typeof recent={}
+        for(const a of data.items){
+          const h=loadConversationHistory('direct-v2:'+a.id)
+          if(h.messages?.length) history[a.id]={time:h.updatedAt,text:preview(h.messages),unread:false}
+        }
+        setRecent(history)
+        setSelectedAgentId(Object.keys(history).sort((a,b)=>history[b].time-history[a].time)[0] ?? data.items[0]?.id ?? null)
       } catch (error) {
         setLoadError(error instanceof Error ? error.message : '加载 Agent 失败')
       } finally {
@@ -126,24 +183,6 @@ function App() {
     void loadModels()
   }, [backendApiUrl, loadRetry])
 
-  // Load conversation history when switching agents
-  useEffect(() => {
-    if (selectedAgentId) {
-      const history = loadConversationHistory(selectedAgentId)
-      setMessages(history.messages || [])
-    }
-  }, [selectedAgentId, setMessages])
-
-  // Save messages to localStorage
-  useEffect(() => {
-    if (selectedAgentId && messages.length > 0) {
-      saveConversationHistory(selectedAgentId, {
-        messages,
-        updatedAt: Date.now(),
-      })
-    }
-  }, [messages, selectedAgentId])
-
   // Handle send message
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -154,6 +193,8 @@ function App() {
     if (!agent) return
 
     setInput('')
+    follow.current=true
+    setRecent(prev=>({...prev,[agent.id]:{text,time:Date.now(),unread:false}}))
     void sendMessage(
       { text },
       {
@@ -167,7 +208,11 @@ function App() {
   // Handle clear conversation
   const handleClear = () => {
     if (selectedAgentId) {
-      deleteConversationHistory(selectedAgentId)
+      if (isLoading) return
+      deleteConversationHistory(chat.id)
+      setInput('')
+      setRecent(prev=>{const next={...prev};delete next[selectedAgentId];return next})
+      chat.clearError()
       setMessages([])
     }
   }
@@ -183,8 +228,8 @@ function App() {
       const matchesCategory = agentCategory === '全部' || agent.category === agentCategory
       const matchesQuery = !query || `${agent.name} ${agent.modelId} ${agent.systemPrompt} ${agent.category}`.toLowerCase().includes(query)
       return matchesCategory && matchesQuery
-    })
-  }, [agents, agentCategory, agentSearch])
+    }).sort((a,b)=>(recent[b.id]?.time??0)-(recent[a.id]?.time??0))
+  }, [agents, agentCategory, agentSearch,recent])
   const selectedCreateModel = models.find((m) => m.modelId === createModelId) || null
 
   const openCreate = () => {
@@ -197,6 +242,30 @@ function App() {
     setCreateTemperature(0.7)
   }
 
+  const loadDraft = (d:RoleDraft) => {
+    openCreate()
+    setCreateName(d.name)
+    setCreateSystemPrompt(d.prompt)
+    setCreateTemperature(d.temperature)
+    setSaved('')
+  }
+  const saveDraft = () => {
+    const name=createName.trim(), prompt=createSystemPrompt.trim()
+    if (!name || !prompt) return setCreateError('请填写角色名称和系统提示')
+    try {
+      const current=readDrafts()
+      const old=current.find(d=>d.name===name)
+      if(old && (old.prompt!==prompt || old.temperature!==createTemperature) && !window.confirm('要更新本机同名草稿吗？'))return
+      const next=[{name,prompt,temperature:createTemperature},...current.filter(d=>d.name!==name)]
+      localStorage.setItem(draftKey,JSON.stringify(next))
+      setDrafts(next)
+      setSaved(name)
+      setCreateError(null)
+      setIsCreateOpen(false)
+      setIsSidebarOpen(true)
+      if(example)window.history.replaceState(null,'',window.location.pathname)
+    } catch {setCreateError('浏览器未能保存草稿，请检查本地存储权限')}
+  }
   const openEdit = (agent: Agent) => {
     if (!agent.editable) return
     setCreateError(null)
@@ -303,6 +372,7 @@ function App() {
   const handleRecommend = async () => {
     if (!recommendQuery.trim() || isRecommending) return
     setIsRecommending(true)
+    setRecommendStatus('')
     setRecommendations([])
     try {
       const recommendApi = backendApiUrl.replace('/chat', '/agents/recommend')
@@ -311,10 +381,13 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: recommendQuery, topK: 3 }),
       })
-      const data = await res.json() as { items?: Array<{ agent: Agent; score: number }> }
+      if (!res.ok) throw new Error(String(res.status))
+      const data = await res.json() as { mode: string; items?: Array<{ agent: Agent; score: number }> }
+      setRecommendStatus(!data.items?.length ? '没有匹配的智能体，试试具体的角色或任务。' :
+        data.mode === 'semantic' ? '语义推荐' : '语义检索暂不可用，已按关键词匹配')
       setRecommendations(data.items ?? [])
     } catch (error) {
-      console.error('推荐失败:', error)
+      setRecommendStatus('推荐失败，请稍后重试。')
     } finally {
       setIsRecommending(false)
     }
@@ -343,9 +416,9 @@ function App() {
   }
 
   return (
-    <div className="am-shell flex h-screen flex-col">
+    <div className="am-shell flex h-dvh flex-col">
       {/* Header */}
-      <header className="am-header z-20 flex min-h-16 items-center gap-3 px-4 sm:px-6">
+      <header className="am-header z-20 flex min-h-14 items-center gap-1 px-2 sm:px-6">
         {/* Hamburger menu — mobile only */}
         <button
           className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden"
@@ -357,23 +430,13 @@ function App() {
           </svg>
         </button>
         <a href="/" className="flex items-center gap-3"><span className="am-brand-mark">AM</span><span className="hidden sm:block"><span className="block text-sm font-bold tracking-tight">Agent Market</span><span className="block text-[10px] font-medium tracking-wide text-slate-500">PERSONAL AI DESK</span></span></a>
-        {/* Current agent name — mobile only */}
-        {selectedAgent && (
-          <span className="md:hidden ml-auto text-sm text-gray-500 truncate max-w-[140px]">
-            {selectedAgent.name}
-          </span>
-        )}
-        <a href="/console" className="am-nav-link ml-auto hidden whitespace-nowrap sm:block">
-          开发者控制台
-        </a>
-        <a href="/workspace" className="am-nav-link whitespace-nowrap">
-          多智能体工作台
-        </a>
+        <a href="/workspace" className="am-nav-link ml-auto whitespace-nowrap"><span className="hidden sm:inline">多智能体工作台</span><span className="sm:hidden">群聊</span></a>
         {isOidcConfigured() && (
           <button type="button" onClick={() => void logout()} className="am-nav-link">
             退出
           </button>
         )}
+        <a href="/console" className="am-nav-link whitespace-nowrap">开发者控制台</a>
       </header>
 
       <div className="flex-1 flex overflow-hidden relative">
@@ -388,7 +451,7 @@ function App() {
         {/* Agent List Sidebar */}
         <aside
           className={`
-            fixed inset-y-0 left-0 z-50 w-80 border-r border-slate-200 bg-white/95 shadow-2xl backdrop-blur-xl flex flex-col
+            fixed inset-y-0 left-0 z-50 w-80 max-w-[94vw] border-r border-slate-200 bg-white md:shadow-none shadow-2xl backdrop-blur-xl flex flex-col
             transform transition-transform duration-200
             md:relative md:translate-x-0 md:z-auto md:flex md:flex-shrink-0
             ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}
@@ -396,7 +459,7 @@ function App() {
         >
           <div className="border-b border-slate-200 p-4">
             <div className="flex items-center gap-2">
-              <div><div className="am-eyebrow">AGENT LIBRARY</div><h2 className="mt-1 font-semibold">我的智能体</h2></div>
+              <h2 className="font-semibold">会话</h2><a href="/workspace" className="px-2 text-sm text-slate-500 hover:text-teal-700">项目群聊</a>
               {/* Close button — mobile only */}
               <button
                 className="md:hidden ml-auto text-gray-400 hover:text-gray-600 text-xl leading-none"
@@ -407,11 +470,13 @@ function App() {
               </button>
               <button
                 onClick={openCreate}
-                className="am-button-primary ml-auto px-3 py-1.5 md:ml-0"
+                className="am-button-primary ml-auto px-3 py-1.5"
               >
                 新建
               </button>
             </div>
+            {saved&&<p role="status" className="mt-3 text-sm text-teal-800">已保存本机草稿 · {saved}</p>}
+            {drafts.length>0&&<div className="mt-3 max-h-44 overflow-auto border-t pt-2"><h3 className="text-xs text-slate-500">本机草稿 · 未发布</h3>{drafts.map(d=><button key={d.name} className="block w-full truncate py-2 text-left text-sm text-teal-800" onClick={()=>loadDraft(d)}>{d.name}</button>)}</div>}
             <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
               <input
                 value={agentSearch}
@@ -435,23 +500,26 @@ function App() {
             <div className="flex gap-2">
               <input
                 value={recommendQuery}
-                onChange={(e) => setRecommendQuery(e.target.value)}
+                disabled={isRecommending}
+                maxLength={500}
+                onChange={(e) => {setRecommendQuery(e.target.value); setRecommendations([]); setRecommendStatus('')}}
                 onKeyDown={(e) => e.key === 'Enter' && void handleRecommend()}
-                placeholder="✨ 描述你的需求..."
+                placeholder="描述任务，匹配智能体"
                 className="am-input min-w-0 flex-1 py-1.5"
               />
               <button
                 onClick={() => void handleRecommend()}
-                disabled={isRecommending || !recommendQuery.trim()}
+                disabled={!agents.length || isRecommending || !recommendQuery.trim()}
                 className="am-button-accent whitespace-nowrap px-2.5 py-1.5"
               >
                 {isRecommending ? '…' : '推荐'}
               </button>
             </div>
+            <div role="status" className="mt-1 text-xs text-slate-600">{recommendStatus}</div>
             {recommendations.length > 0 && (
               <div className="mt-2 space-y-1">
-                <div className="text-xs text-gray-400">推荐结果</div>
-                {recommendations.map(({ agent, score }) => (
+
+                {recommendations.map(({ agent }, rank) => (
                   <button
                     key={agent.id}
                     onClick={() => handleSelectAgent(agent.id)}
@@ -459,7 +527,7 @@ function App() {
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium text-blue-900 truncate">{agent.name}</span>
-                      <span className="text-xs text-blue-500 ml-1 shrink-0">{(score * 100).toFixed(0)}%</span>
+                      <span className="text-xs text-blue-500 ml-1 shrink-0">第 {rank+1} 位</span>
                     </div>
                     <div className="text-xs text-blue-600 opacity-70 truncate">{agent.modelId}</div>
                   </button>
@@ -472,19 +540,24 @@ function App() {
             {agentsLoading && <div className="space-y-2 p-2" aria-label="正在加载 Agent"><div className="am-skeleton h-14" /><div className="am-skeleton h-14" /><div className="am-skeleton h-14" /></div>}
             {!agentsLoading && filteredAgents.map((agent) => (
               <div key={agent.id} className={`flex items-start rounded-xl transition-all ${agent.id === selectedAgentId ? 'bg-teal-50 text-teal-950 ring-1 ring-teal-200 shadow-sm' : 'text-slate-700 hover:bg-slate-50'}`}>
-                <button onClick={() => handleSelectAgent(agent.id)} className="min-w-0 flex-1 px-3 py-2.5 text-left">
-                  <div className="truncate text-sm font-medium">{agent.name}</div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5">{agent.category}</span>
-                    <span className="truncate">{agent.modelId}</span>
-                  </div>
+                <button aria-pressed={agent.id === selectedAgentId} onClick={() => handleSelectAgent(agent.id)} className="flex items-center gap-3 min-w-0 flex-1 px-3 py-3 text-left">
+                  <span aria-hidden="true" className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full font-semibold" style={{background:['#dbeafe','#ccfbf1','#ede9fe','#ffedd5','#fce7f3'][agent.name.charCodeAt(0)%5],color:'#334155'}}>
+                    {agent.name.slice(0,1)}
+                    {recent[agent.id]?.unread && <span className="absolute right-0 top-0 h-3 w-3 rounded-full border-2 border-white bg-red-500"/>}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1">
+                      <span className="truncate text-sm font-medium">{agent.name}</span>
+                      {recent[agent.id]?.time && <span className="ml-auto text-[10px] text-slate-500">{new Date(recent[agent.id].time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}</span>}
+                    </span>
+                    <span className="mt-1 block truncate text-xs text-slate-500">{inputs[agent.id] ? '[草稿] '+inputs[agent.id] : (recent[agent.id]?.unread?'[未读] ':'')+(recent[agent.id]?.text || agent.category || agent.modelId)}</span>
+                  </span>
                 </button>
-                {agent.editable && (
-                  <button onClick={() => openEdit(agent)} className="m-2 rounded-lg px-2 py-1 text-xs text-teal-700 hover:bg-white" aria-label={`编辑 ${agent.name}`}>编辑</button>
-                )}
+
               </div>
             ))}
-            {!agentsLoading && filteredAgents.length === 0 && <div className="am-empty mx-2 my-6"><div className="am-empty-icon">⌕</div><div className="font-medium text-slate-700">没有匹配的 Agent</div><div className="mt-1 text-xs text-slate-400">调整搜索条件，或创建一个新角色。</div></div>}
+            {!agentsLoading && !loadError && agents.length === 0 && <div className="px-4 py-8 text-sm text-slate-600"><h3 className="font-semibold text-slate-900">暂无可用的对话模型</h3><p className="my-2">仍可在工作台规划团队、预览预算和编辑流程。</p><a href="/workspace" className="font-medium text-teal-800 underline">去规划项目</a></div>}
+          {!agentsLoading && agents.length > 0 && filteredAgents.length === 0 && <div className="am-empty mx-2 my-6"><div className="am-empty-icon">⌕</div><div className="font-medium text-slate-700">没有匹配的 Agent</div><div className="mt-1 text-xs text-slate-400">调整搜索条件，或创建一个新角色。</div></div>}
           </div>
         </aside>
 
@@ -512,14 +585,15 @@ function App() {
                   )}
 
                   <div>
-                    <label className="block text-sm font-medium mb-2">使用模型 *</label>
+                    {!editingAgentId&&<div className="mb-4 rounded-lg bg-slate-50 p-3 text-sm leading-6">{models.length?'选择模型后可正式创建。':'暂无可用模型，可先保存角色草稿。'}草稿只保存在此浏览器，请勿填写密钥。<button type="button" className="ml-2 text-teal-800 underline" onClick={()=>loadDraft(alex)}>使用 Alex 示例</button></div>}
+                    <label className="block text-sm font-medium mb-2">使用模型（发布时必填）</label>
                     <select
                       value={createModelId}
                       onChange={(e) => {
                         const v = e.target.value
                         setCreateModelId(v)
                         setCreateError(null)
-                        applyModelDefaults(v)
+                        if (!createName.trim() && !createSystemPrompt.trim()) applyModelDefaults(v)
                       }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none"
                       required
@@ -608,9 +682,10 @@ function App() {
                   >
                     取消
                   </button>
+                  {!editingAgentId&&<button type="button" className="am-button-primary" disabled={isCreating} onClick={saveDraft}>保存本机草稿</button>}
                   <button
                     type="submit"
-                    disabled={isCreating}
+                    disabled={isCreating||!createModelId}
                     className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-300"
                   >
                     {isCreating ? '保存中...' : editingAgentId ? '保存新版本' : '创建'}
@@ -624,8 +699,13 @@ function App() {
         {/* Chat Area */}
         <div className="flex-1 flex flex-col min-w-0">
           {loadError && <div role="alert" className="am-alert-error m-3 mb-0"><span className="min-w-0 flex-1">{loadError}</span><button type="button" onClick={() => setLoadRetry((value) => value + 1)} className="am-button-secondary shrink-0 px-3 py-1.5 text-xs">重试</button><button type="button" onClick={() => setLoadError('')} aria-label="关闭错误" className="px-1 text-lg">×</button></div>}
-          {/* Messages */}
-          <main className="am-scrollbar flex-1 overflow-y-auto p-4 sm:p-6">
+          {selectedAgent && <div className="border-b border-slate-200 bg-white px-5 py-3 flex items-center gap-3">
+            <strong className="truncate">{selectedAgent.name}</strong>
+            <span className="text-xs text-slate-500 truncate">{isLoading ? '正在回复…' : selectedAgent.modelId}</span>
+            {selectedAgent.editable && <button className="ml-auto text-sm text-teal-700" onClick={()=>openEdit(selectedAgent)}>编辑</button>}
+          </div>}
+          {chatError && <div role="alert" className="am-alert-error">回复失败，请重试。</div>}
+          <main ref={transcript} onScroll={e=>{const el=e.currentTarget;follow.current=el.scrollHeight-el.scrollTop-el.clientHeight<70}} key={selectedAgentId} className="am-scrollbar bg-[#f5f6f8] flex-1 overflow-y-auto p-4 sm:p-6">
             {messages.length === 0 ? (
               <div className="flex items-center justify-center h-full">
                 <div className="am-card mx-2 max-w-xl p-7 text-center text-slate-500 sm:p-12">
@@ -655,7 +735,7 @@ function App() {
                   >
                     <div
                       className={`max-w-[90%] rounded-2xl px-4 py-3 shadow-sm md:max-w-[75%] ${message.role === 'user'
-                          ? 'rounded-br-sm bg-gradient-to-br from-blue-600 to-blue-700 text-white'
+                          ? 'rounded-br-sm bg-blue-600 text-white'
                           : 'rounded-bl-sm border border-slate-200 bg-white'
                         }`}
                     >
@@ -686,11 +766,9 @@ function App() {
           {/* Input Area */}
           <footer className="border-t border-slate-200 bg-white/90 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl md:px-6 md:pb-5">
             <div className="flex items-center gap-2 mb-2 text-sm text-gray-600">
-              <span className="hidden md:inline">当前 Agent:</span>
-              <span className="font-medium truncate max-w-[160px] md:max-w-none">
-                {selectedAgent?.name || '未选择'}
-              </span>
+              <span className="text-xs text-slate-500">Enter 发送 · Shift + Enter 换行</span>
               <button
+                disabled={isLoading || !selectedAgentId}
                 onClick={handleClear}
                 className="ml-auto text-blue-600 hover:text-blue-800 whitespace-nowrap"
               >
@@ -778,21 +856,21 @@ function App() {
                 </form>
               </div>
             ) : (
-              /* ── 收起态：单行 input + 展开图标 ── */
+              /* Compact composer */
               <form onSubmit={handleSubmit}>
                 <div className="mx-auto flex max-w-4xl items-center gap-2 rounded-2xl border border-slate-300 bg-white px-3 py-2 shadow-lg shadow-slate-900/5 transition focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/10">
-                  <input
+                  <textarea rows={2}
                     ref={inputRef}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault()
                         handleSubmit(e as unknown as React.FormEvent)
                       }
                     }}
                     placeholder="输入消息，支持 Markdown 格式..."
-                    className="flex-1 focus:outline-none text-sm md:text-base min-w-0 bg-transparent"
+                    className="flex-1 resize-none focus:outline-none text-sm md:text-base min-w-0 bg-transparent"
                     disabled={isLoading}
                   />
                   {/* 展开按钮 */}

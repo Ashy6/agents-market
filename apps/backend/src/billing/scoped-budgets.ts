@@ -151,6 +151,7 @@ export async function updateScopedBudget(
   const parsed = parseScopedBudgetInput(body);
   if (!parsed.ok) return json({ error: parsed.error }, 400);
   const { tokenLimit, costLimitUsd, hardLimit, warningPercent } = parsed.value;
+  if (env.AUTH_MODE==="guest" && !hardLimit) return json({error:"免费工作区不能关闭预算保护"},400);
   const now = new Date().toISOString();
   const statements = [
     env.DB.prepare(

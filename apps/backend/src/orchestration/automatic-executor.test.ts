@@ -1,4 +1,5 @@
 import {
+  parseProjectFiles,
   buildExecutionMessages,
   buildReviewMessages,
   getAutomaticExecutorPolicy,
@@ -83,4 +84,15 @@ describe("automatic Agent executor", () => {
       skipped: 0,
     });
   });
+});
+
+test("only delivers a complete source bundle and refuses exposed credentials",()=>{
+  const files={"index.html":"<html></html>","server.mjs":"export {}","test.mjs":"import 'node:test'","README.md":"node --test test.mjs"};
+  expect(parseProjectFiles(JSON.stringify(files))).toEqual(files);
+  for(const patch of [{"../evil":"x"},{"server.mjs":""},{"README.md":"sk-abcdefghijklmnopqrstuv"}])
+    expect(()=>parseProjectFiles(JSON.stringify({...files,...patch}))).toThrow();
+});
+test("rejects ambiguous approvals",()=>{
+  expect(()=>parseReviewDecision('{"decision":"approved","reason":"ok","findings":["broken"]}')).toThrow();
+  expect(()=>parseReviewDecision('拒绝 {"decision":"approved","reason":"ok","findings":[]}')).toThrow();
 });

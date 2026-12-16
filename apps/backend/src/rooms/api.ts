@@ -1,9 +1,11 @@
+import { MODEL_LIST } from "../data/list";
+import { buildPlan } from "../orchestration/planner";
+import { enabled } from "../lib/ai/availability";
 import type { Env } from "../api";
 import type { UserAuthContext } from "../auth";
 import { getAgentById } from "../data/agents";
 import { assignAgentsToWorkflow, type AssignableAgent } from "../orchestration/assignments";
 import {
-  SOFTWARE_DEVELOPMENT_WORKFLOW,
   validateWorkflowGraph,
   type WorkflowGraph,
 } from "../orchestration/software-development";
@@ -74,8 +76,8 @@ export async function listRoomMessages(
   }
   const result = await env.DB.prepare(
     `SELECT id, sender_type AS senderType, sender_id AS senderId, content_json AS contentJson,
-            reply_to_id AS replyToId, created_at AS createdAt
-       FROM chat_messages WHERE room_id = ?1 ORDER BY created_at DESC LIMIT 100`,
+            reply_to_id AS replyToId, created_at AS createdAt, sequence_no AS sequenceNo
+       FROM chat_messages WHERE room_id = ?1 ORDER BY sequence_no DESC LIMIT 100`,
   ).bind(roomId).all<{
     id: string;
     senderType: string;
@@ -348,7 +350,7 @@ export async function createWorkflowRun(
   const requirement = typeof body?.requirement === "string" ? body.requirement.trim() : "";
   if (!requirement) return response({ error: "Project requirement is required" }, 400);
   if (requirement.length > 20_000) return response({ error: "Project requirement is too long" }, 413);
-  let workflow: WorkflowGraph = SOFTWARE_DEVELOPMENT_WORKFLOW;
+  let workflow: WorkflowGraph = buildPlan("软件开发", "software");
   let publishedRevisionId: string | null = null;
   const requestedRevisionId = typeof body?.workflowRevisionId === "string" ? body.workflowRevisionId.trim() : "";
   if (requestedRevisionId) {
@@ -414,6 +416,19 @@ export async function createWorkflowRun(
     return response({ error: "budgetWarningPercent must be an integer from 1 to 100" }, 400);
   }
 
+  if (env.AUTO_AGENT_EXECUTION === "enabled") {
+    if ((env.AUTH_MODE !== "oidc" && env.AUTH_MODE !== "guest") || access.role !== "owner") return response({error:"自动执行需要已认证的甲方"},403);
+    if (!hasBudget || !hardBudgetLimit || !publishedRevisionId) return response({error:"请先发布流程并确认硬预算"},400);
+    const standard = buildPlan("软件开发","software");
+    if (workflow.id !== standard.id || workflow.nodes.length !== standard.nodes.length || standard.nodes.some(expected => {
+      const n = workflow.nodes.find(item => item.key === expected.key);
+      return !n || n.kind !== expected.kind || n.agentRole !== expected.agentRole || n.condition || n.optional ||
+        n.parallelGroup !== expected.parallelGroup ||
+        JSON.stringify(n.dependencies.slice().sort()) !== JSON.stringify(expected.dependencies.slice().sort()) ||
+        JSON.stringify(n.rollbackTargets.slice().sort()) !== JSON.stringify(expected.rollbackTargets.slice().sort());
+    })) return response({error:"生产执行必须保留标准研发流程的角色、审批及三路审查"},409);
+  }
+
   const memberRows = await env.DB.prepare(
     `SELECT agent_id AS agentId, workflow_order AS workflowOrder
        FROM room_agent_assignments WHERE room_id = ?1 AND active = 1
@@ -421,12 +436,19 @@ export async function createWorkflowRun(
   ).bind(roomId).all<{ agentId: string; workflowOrder: number }>();
   const resolvedMembers = await Promise.all(memberRows.results.map(async (member) => {
     const agent = await getAgentById(member.agentId, env, { organizationId: auth.organizationId });
-    return agent ? { ...agent, workflowOrder: member.workflowOrder } : null;
+    return agent && enabled(env,agent.modelId) ? { ...agent, workflowOrder: member.workflowOrder } : null;
   }));
   const assignableAgents = resolvedMembers.filter((agent): agent is AssignableAgent => agent !== null);
   if (assignableAgents.length === 0) return response({ error: "Room has no active executable Agents" }, 409);
-  const assignments = assignAgentsToWorkflow(workflow, assignableAgents);
+  let assignments: ReturnType<typeof assignAgentsToWorkflow>;
+  try { assignments = assignAgentsToWorkflow(workflow, assignableAgents); }
+  catch (error) { return response({error:error instanceof Error?error.message:"无法分配角色"},409); }
 
+  if (env.AUTO_AGENT_EXECUTION === "enabled") {
+    const providers = env.AUTO_AGENT_ALLOWED_PROVIDERS?.split(",").map(p=>p.trim()) ?? [];
+    if (assignments.some(a => !providers.includes(MODEL_LIST.find(m=>m.modelId===assignableAgents.find(agent=>agent.id===a.agentId)?.modelId)?.provider ?? "-")))
+      return response({error:"团队包含未授权的模型供应商"},409);
+  }
   const definitionId = publishedRevisionId ? null : crypto.randomUUID();
   const revisionId = publishedRevisionId ?? crypto.randomUUID();
   const runId = crypto.randomUUID();
@@ -435,13 +457,14 @@ export async function createWorkflowRun(
     `INSERT INTO node_runs
       (id, workflow_run_id, node_key, agent_revision_id, attempt, status, progress,
        input_json, output_json, error_json, version, created_at, updated_at)
-     VALUES (?1, ?2, ?3, NULL, 1, 'pending', 0, ?4, NULL, NULL, 0, ?5, ?5)`,
+     VALUES (?1, ?2, ?3, (SELECT current_revision_id FROM agents WHERE id=?6), 1, 'pending', 0, ?4, NULL, NULL, 0, ?5, ?5)`,
   ).bind(
     crypto.randomUUID(),
     runId,
     node.key,
-    JSON.stringify(node.dependencies.length === 0 ? { requirement } : {}),
+    JSON.stringify({ requirement, task: node.name }),
     now,
+    assignments.find(a=>a.nodeKey===node.key)?.agentId ?? null,
   ));
 
   await env.DB.batch([
@@ -457,9 +480,9 @@ export async function createWorkflowRun(
     ).bind(revisionId, definitionId, JSON.stringify(workflow), auth.userId, now)] : []),
     env.DB.prepare(
       `INSERT INTO workflow_runs
-        (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at)
-       VALUES (?1, ?2, ?3, 'queued', 0, ?4, ?5, ?5)`,
-    ).bind(runId, revisionId, roomId, auth.userId, now),
+        (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at, guest_confirmed)
+       VALUES (?1, ?2, ?3, 'queued', 0, ?4, ?5, ?5, ?6)`,
+    ).bind(runId, revisionId, roomId, auth.userId, now, env.AUTH_MODE==="guest"?1:0),
     ...assignments.map((assignment) => env.DB!.prepare(
       `INSERT INTO workflow_node_assignments
         (workflow_run_id, node_key, agent_id, agent_role, assigned_at)
@@ -529,20 +552,24 @@ export async function sendWorkflowEvent(
 ): Promise<Response> {
   if (!env.DB || !env.PROJECT_WORKFLOW) return response({ error: "D1 and PROJECT_WORKFLOW bindings are required" }, 503);
   const run = await env.DB.prepare(
-    `SELECT wr.id, p.organization_id AS organizationId
+    `SELECT wr.id, wr.room_id AS roomId, p.organization_id AS organizationId
        FROM workflow_runs wr
        JOIN project_rooms r ON r.id = wr.room_id
        JOIN projects p ON p.id = r.project_id
       WHERE wr.id = ?1`,
-  ).bind(runId).first<{ id: string; organizationId: string }>();
+  ).bind(runId).first<{ id: string; roomId: string; organizationId: string }>();
   if (!run || (actor.kind === "user" && run.organizationId !== actor.auth.organizationId)) {
     return response({ error: "Workflow run not found" }, 404);
   }
   const body = await jsonObject(request);
   const type = typeof body?.type === "string" ? body.type.trim() : "";
   if (!type || !body || !("payload" in body)) return response({ error: "type and payload are required" }, 400);
+  let releaseDecision: D1PreparedStatement | undefined;
+  let typeForDispatch = type;
   let payload = body.payload;
   if (actor.kind === "user") {
+    const access = await getRoomAccess(env.DB, run.roomId, actor.auth.userId);
+    if (access?.role !== "owner" || (env.AUTH_MODE !== "oidc" && env.AUTH_MODE !== "guest")) return response({error:"仅已认证的甲方可以审批"},403);
     const isOwnerDecision = type.startsWith("approval.decision:") || type.startsWith("review.owner-decision:");
     if (!isOwnerDecision) return response({ error: "Users cannot submit Agent execution events" }, 403);
     const decision = payload && typeof payload === "object"
@@ -551,7 +578,37 @@ export async function sendWorkflowEvent(
     if (decision !== "approved" && decision !== "rejected") {
       return response({ error: "User decision must be approved or rejected" }, 400);
     }
+    const details = payload as Record<string,unknown>;
+    const target = details.rollbackTarget;
+    if (target !== undefined) {
+      const limits=await env.DB.prepare("SELECT cycles FROM workflow_guard WHERE id=?1").bind(runId).first<{cycles:number}>();
+      if (!limits || limits.cycles>=3) return response({error:"已达到 3 次跨阶段返工上限，请验收、取消或暂停后另建运行"},409);
+    }
+    if (target !== undefined && (type !== "approval.decision:owner_acceptance" || decision !== "rejected" ||
+        !["prd","technical_design","frontend","backend","ui","integration","testing"].includes(String(target)) || typeof target !== "string"))
+      return response({error:"不支持的返工目标"},400);
+    const reason = typeof details.reason === "string" ? details.reason.trim() : "";
+    if (((decision === "rejected" || type.startsWith("review.owner-decision:")) && !reason) || reason.length > 1000) return response({error:"请提供有效审批意见"},400);
+    const key = type.split(":")[1];
+    if (!/^(approval\.decision|review\.owner-decision):[a-zA-Z][\w-]{0,63}$/.test(type) ||
+        typeof details.nodeRunId !== "string" || typeof details.version !== "number" || !Number.isSafeInteger(details.version))
+      return response({error:"需要当前审批版本"},400);
+    const claim = "decision:"+crypto.randomUUID();
+    const gate = await env.DB.prepare(`UPDATE node_runs SET lease_owner = ?1
+      WHERE workflow_run_id=?2 AND node_key=?3 AND id=?4 AND version=?5 AND status='blocked' AND lease_owner IS NULL
+        AND attempt=(SELECT MAX(attempt) FROM node_runs WHERE workflow_run_id=?2 AND node_key=?3)
+        AND EXISTS (SELECT 1 FROM workflow_runs w JOIN workflow_revisions r ON r.id=w.workflow_revision_id,
+          json_each(r.graph_json,'$.nodes') n WHERE w.id=?2 AND w.status='running' AND COALESCE(w.control_state,'active')='active'
+          AND json_extract(n.value,'$.key')=?3 AND json_extract(n.value,'$.kind')=?6)
+        AND error_json IS NULL AND (?6='approval' OR EXISTS(SELECT 1 FROM workflow_events WHERE workflow_run_id=?2
+          AND event_type='review.max_rounds_reached' AND json_extract(payload_json,'$.nodeKey')=?3))`)
+      .bind(claim,runId,key,details.nodeRunId,details.version,type.startsWith("approval.")?"approval":"review").run();
+    if (gate.meta.changes !== 1) return response({error:"审批已处理、已暂停或版本过期"},409);
+    releaseDecision = env.DB.prepare("UPDATE node_runs SET lease_owner=NULL WHERE id=?1 AND lease_owner=?2 AND version=?3")
+      .bind(details.nodeRunId,claim,details.version);
+    typeForDispatch += ":" + details.version;
     payload = {
+      nodeKey:key, nodeRunId:details.nodeRunId, version:details.version, rollbackTarget:target,
       decision,
       actorId: actor.auth.userId,
       reason: typeof (body.payload as Record<string, unknown>).reason === "string"
@@ -583,6 +640,11 @@ export async function sendWorkflowEvent(
     if (!assignment || assignment.agentId !== identity[1] || assignment.roomId !== identity[2]) {
       return response({ error: "Review is assigned to another Agent" }, 403);
     }
+    const current = await env.DB.prepare(`SELECT json_extract(payload_json,'$.round') AS round FROM workflow_events
+      WHERE workflow_run_id=?1 AND event_type IN ('review.requested','review.retry-requested')
+        AND json_extract(payload_json,'$.nodeKey')=?2 ORDER BY sequence_no DESC LIMIT 1`)
+      .bind(runId,reviewMatch[1]).first<{round:number}>();
+    if (current?.round !== Number(reviewMatch[2])) return response({error:"审查轮次已过期"},409);
     if (assignment.status !== "reviewing") return response({ error: "Review node is not awaiting a result" }, 409);
     const decision = payload && typeof payload === "object"
       ? (payload as Record<string, unknown>).decision
@@ -604,8 +666,13 @@ export async function sendWorkflowEvent(
         : [],
     };
   }
-  const instance = await env.PROJECT_WORKFLOW.get(runId);
-  await instance.sendEvent({ type, payload });
+  try {
+    const instance = await env.PROJECT_WORKFLOW.get(runId);
+    await instance.sendEvent({ type: typeForDispatch, payload });
+  } catch {
+    await releaseDecision?.run();
+    return response({error:"审批事件发送未确认，请刷新状态"},503);
+  }
   return response({ accepted: true }, 202);
 }
 
@@ -726,5 +793,6 @@ export async function getWorkflowRun(
   const { graphJson, ...runSummary } = run;
   let workflow: WorkflowGraph | null = null;
   try { workflow = JSON.parse(graphJson) as WorkflowGraph; } catch { /* legacy malformed revision */ }
-  return response({ run: runSummary, workflow, nodes: nodes.results, events: events.results });
+  const guard=await env.DB.prepare("SELECT attempts,cycles,activeSeconds,idleSeconds,failedKey,reason FROM workflow_guard WHERE id=?1").bind(runId).first();
+  return response({ run: {...runSummary,guard}, workflow, nodes: nodes.results, events: events.results });
 }

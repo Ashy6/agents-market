@@ -257,8 +257,8 @@ export async function restartWorkflowFromNode(
     env.DB.prepare(
       `INSERT INTO workflow_runs
         (id, workflow_revision_id, room_id, status, progress, started_by, created_at, updated_at,
-         parent_run_id, restarted_from_node_key)
-       VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?6, ?7, ?8)`,
+         parent_run_id, restarted_from_node_key, guest_confirmed)
+       VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?6, ?7, ?8, (SELECT guest_confirmed FROM workflow_runs WHERE id=?7))`,
     ).bind(newRunId, source.revisionId, source.roomId, initialProgress, auth.userId, now, runId, nodeKey),
     ...graph.nodes.map((node) => {
       const previous = previousByKey.get(node.key);

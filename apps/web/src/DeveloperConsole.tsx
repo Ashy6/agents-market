@@ -15,9 +15,7 @@ type UsageSummary = {
 type AgentSummary = { id: string; category?: string }
 
 const sampleModels: Model[] = [
-  { id: 'gpt-4o-mini', owned_by: 'openai', pricing: { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, currency: 'USD', source: 'catalog' } },
-  { id: 'deepseek-v3-general', owned_by: 'deepseek', pricing: null },
-  { id: 'doubao-pro-32k', owned_by: 'volcengine', pricing: null },
+  { id: 'demo-text', owned_by: '演练', pricing: { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, currency: 'USD', source: 'example' } },
 ]
 const initialPrompt = '用三句话解释 API 网关的作用。'
 const sampleAnswer = 'API 网关为应用提供统一的模型调用入口。它校验调用方身份，并将请求转发给对应的模型服务。平台可以根据网关返回的请求 ID 和用量追踪每次调用。'
@@ -194,9 +192,9 @@ export default function DeveloperConsole() {
   return (
     <div className="am-shell min-h-screen text-slate-900">
       <header className="am-header sticky top-0 z-20">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-4">
-          <a href="/" className="flex items-center gap-3"><span className="am-brand-mark">AM</span><span><span className="block text-sm font-bold tracking-tight">Agent Market</span><span className="block text-[10px] font-medium tracking-wide text-slate-500">DEVELOPER PLATFORM</span></span></a>
-          <nav className="flex items-center gap-1"><a href="/" className="am-nav-link hidden sm:block">助手对话</a><a href="/workspace" className="am-nav-link">协作工作台</a></nav>
+        <div className="flex items-center justify-between gap-1 px-3 py-3 sm:px-6">
+          <a href="/" className="flex items-center gap-3"><span className="am-brand-mark">AM</span><span className="hidden sm:block"><span className="block text-sm font-bold tracking-tight">Agent Market</span><span className="block text-[10px] font-medium tracking-wide text-slate-500">DEVELOPER PLATFORM</span></span></a>
+          <nav className="flex items-center gap-1"><a href="/" className="am-nav-link hidden sm:block">助手对话</a><a href="/workspace" className="am-nav-link">群聊</a><a aria-current="page" className="am-nav-link whitespace-nowrap bg-slate-100" href="/console">开发者控制台</a></nav>
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-5 py-8 sm:py-12">

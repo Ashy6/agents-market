@@ -93,7 +93,7 @@ export async function getExecutionAudit(
               attempt.input_characters AS inputCharacters,
               attempt.output_characters AS outputCharacters,
               usage.input_tokens AS inputTokens, usage.output_tokens AS outputTokens,
-              usage.total_tokens AS totalTokens,
+              usage.total_tokens AS totalTokens, usage.cached_input_tokens AS cachedInputTokens, usage.reasoning_tokens AS reasoningTokens,
               usage.estimated_cost_microusd AS estimatedCostMicrousd,
               attempt.error_code AS errorCode, attempt.error_message AS errorMessage,
               attempt.started_at AS startedAt, attempt.completed_at AS completedAt
@@ -113,7 +113,7 @@ export async function getExecutionAudit(
               attempt.input_characters AS inputCharacters,
               attempt.output_characters AS outputCharacters,
               usage.input_tokens AS inputTokens, usage.output_tokens AS outputTokens,
-              usage.total_tokens AS totalTokens,
+              usage.total_tokens AS totalTokens, usage.cached_input_tokens AS cachedInputTokens, usage.reasoning_tokens AS reasoningTokens,
               usage.estimated_cost_microusd AS estimatedCostMicrousd,
               attempt.error_code AS errorCode, attempt.error_message AS errorMessage,
               attempt.started_at AS startedAt, attempt.completed_at AS completedAt

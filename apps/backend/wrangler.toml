@@ -6,25 +6,30 @@ workers_dev = true
 compatibility_flags = ["nodejs_compat"]
 upload_source_maps = true
 
+[ai]
+binding = "AI"
+
 [vars]
-AUTH_MODE = "disabled"
+# Only text routes that have passed a live completion probe.
+VERIFIED_TEXT_MODELS = "cf-llama-31-fast"
+AUTH_MODE = "guest"
 CORS_ORIGIN = "https://market.twin-ai.online,https://agents-market.pages.dev,https://market.rowlandw3ai.shop"
-AUTO_AGENT_EXECUTION = "disabled"
-AUTO_AGENT_ALLOWED_PROVIDERS = "volcengine"
+AUTO_AGENT_EXECUTION = "enabled"
+AUTO_AGENT_ALLOWED_PROVIDERS = "cloudflare"
 AUTO_AGENT_MAX_PARALLEL = "2"
 AUTO_AGENT_MAX_ATTEMPTS = "3"
-AUTO_AGENT_MAX_OUTPUT_TOKENS = "1600"
+AUTO_AGENT_MAX_OUTPUT_TOKENS = "2048"
 AUTO_CHAT_EXECUTION = "enabled"
 AUTO_CHAT_HISTORY_LIMIT = "12"
 AUTO_CHAT_MAX_OUTPUT_TOKENS = "400"
 AUTO_CHAT_MAX_AGENTS_PER_TURN = "8"
 AUTO_CHAT_MAX_ATTEMPTS = "3"
-AUTO_CHAT_ALLOWED_MODELS = "volcengine-deepseek-v3"
+AUTO_CHAT_ALLOWED_MODELS = "cf-llama-31-fast"
 PUBLIC_MESSAGES_PER_MINUTE = "10"
 PUBLIC_MESSAGES_PER_DAY = "100"
 PUBLIC_MAX_AGENTS_PER_MESSAGE = "8"
 PUBLIC_DAILY_TOKEN_LIMIT = "100000"
-PUBLIC_DAILY_COST_LIMIT_USD = "5"
+PUBLIC_DAILY_COST_LIMIT_USD = "0.05"
 PUBLIC_MAX_CONCURRENT_MODEL_CALLS = "2"
 
 [triggers]
@@ -65,6 +70,7 @@ database_name = "agents-market"
 database_id = "local"
 
 [env.local.vars]
+VERIFIED_TEXT_MODELS = ""
 AUTH_MODE = "disabled"
 CORS_ORIGIN = "http://localhost:5173"
 AUTO_AGENT_EXECUTION = "disabled"

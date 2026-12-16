@@ -19,6 +19,7 @@ const ROLE_HINTS: Record<string, string[]> = {
 };
 
 export function scoreAgentForRole(agent: AgentConfig, role: string): number {
+  if (agent.systemPrompt.startsWith("角色标识："+role+"\n")) return 1000;
   const text = `${agent.name} ${agent.category} ${agent.systemPrompt}`.toLowerCase();
   return (ROLE_HINTS[role] ?? [role]).reduce(
     (score, hint) => score + (text.includes(hint.toLowerCase()) ? 10 : 0),
@@ -52,6 +53,9 @@ export function assignAgentsToWorkflow(
     const group = node.parallelGroup;
     const used = group ? (usedByParallelGroup.get(group) ?? new Set<string>()) : new Set<string>();
     const agent = selectAgent(node, agents, used);
+    if (graph.id.startsWith("plan-") && !agent.systemPrompt.startsWith("角色标识："+node.agentRole+"\n")) {
+      throw new Error("缺少已确认的角色："+node.agentRole);
+    }
     assignments.push({ nodeKey: node.key, agentRole: node.agentRole, agentId: agent.id });
     if (group) {
       used.add(agent.id);

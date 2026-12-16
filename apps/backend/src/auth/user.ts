@@ -61,6 +61,16 @@ export async function authenticateUser(
   request: Request,
   env: AuthEnv,
 ): Promise<UserAuthContext> {
+  if (env.AUTH_MODE === "guest") {
+    // A high-entropy browser-held capability, never a public user/organization ID.
+    const token = bearerToken(request);
+    if (!token || !/^guest_[A-Za-z0-9_-]{43}$/.test(token))
+      throw new AuthenticationError(401,"浏览器工作区凭证缺失，请刷新页面");
+    const [userId,organizationId] = await Promise.all([
+      stableId("user","guest:user:"+token),stableId("org","guest:org:"+token),
+    ]);
+    return {kind:"user",subject:userId,userId,organizationId,displayName:"访客",issuer:"guest",organizationRole:"owner"};
+  }
   if ((env.AUTH_MODE ?? "disabled") === "disabled") {
     return {
       kind: "user",

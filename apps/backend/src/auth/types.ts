@@ -1,4 +1,4 @@
-export type AuthMode = "disabled" | "oidc";
+export type AuthMode = "disabled" | "oidc" | "guest";
 
 export type AuthEnv = {
   AUTH_MODE?: AuthMode;

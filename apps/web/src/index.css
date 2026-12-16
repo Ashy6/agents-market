@@ -37,6 +37,63 @@
   }
 }
 
+/* The conversation and diagram share a single desktop surface. */
+.work-desk {background:#fff;color:#192639}
+.work-desk .am-header {background:#fff;border-bottom:1px solid #e3e8ef;box-shadow:none}
+.work-desk .am-brand-mark {background:#146c62;box-shadow:none;border-radius:10px}
+.work-desk :is(.am-button-secondary,.am-button-accent,.am-button-primary,.am-input) {font-size:13px;border-radius:8px;box-shadow:none;padding:7px 11px}
+.work-desk .am-card {box-shadow:none;border-radius:0;margin:0;border-width:0 0 1px;padding:14px 16px}
+.work-desk .am-eyebrow {display:none}
+.work-desk #project-options:not([open]) {display:none}
+.work-desk #project-options[open] {max-height:38dvh;overflow:auto}
+.work-desk .members {background:white}
+.work-desk .members summary {position:sticky;top:0;background:white;padding:4px 0;color:#475569;font-size:13px}
+.work-desk .room-compose {display:grid;grid-template-columns:1fr auto;gap:6px;padding:12px 14px;border-top:1px solid #e5e9ef;background:white}
+.work-desk .room-compose select {grid-column:1/-1;max-width:100%;width:fit-content;color:#0f766e;background:#edf8f6;border:0;font-weight:600}
+.work-desk .room-compose input {padding:12px 0;border:none;box-shadow:none}
+.work-desk .room-compose input:focus-visible {outline:2px solid #0f766e;outline-offset:1px}
+.work-desk .room-compose button {align-self:center;min-width:66px}
+.work-desk .workflow-side {min-width:0}
+.flow-editor {position:relative;background:white}
+.flow-editor>div:first-child {padding:10px 16px 4px}
+.flow-editor>div:first-child>span {background:none;color:#546276;padding:0}
+.flow-editor>details {padding:0 16px 12px}
+.flow-status {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 16px 10px;font-size:12px;color:#596a81}
+.flow-status button {font-weight:600;color:#0f766e;padding:3px}
+.flow-viewport {height:clamp(340px,calc(100dvh - 348px),810px);border-width:1px 0;border-radius:0;background:#f6f8fb;overscroll-behavior:contain}
+.flow-viewport>div {min-height:100%;margin:auto}
+.flow-jump {display:flex;gap:4px;padding:6px 12px;overflow:auto;background:#f8fafc;border-top:1px solid #e2e8f0}
+.flow-jump button {white-space:nowrap;color:#425672;font-size:12px;border-radius:5px;padding:5px 9px}
+.flow-jump button:hover,.flow-jump button:focus-visible {color:#075d52;background:#d9f4ed}
+.flow-viewport [data-kind].ring-4 {outline:2px solid #69b6ab;outline-offset:2px}
+.flow-viewport [data-kind]>span:first-child {line-height:18px}
+.work-desk .room-log {background:#f6f8fa}
+.work-desk .room-log .room-owner {background:#e1edff;color:#153353;border-radius:14px 4px 14px 14px;box-shadow:none}
+.work-desk .room-log .room-owner>div:first-child {display:none}
+.work-desk .room-log .room-owner>div:last-child {color:#506788;text-align:right}
+.work-desk .room-log .room-agent {box-shadow:none;border-color:#e0e6ec}
+.work-desk .room-log .room-agent>div:first-child {color:#0f766e;font-weight:600;font-size:12px}
+.work-desk .room-log .room-agent>div:last-child {color:#64748b}
+
+.flow-viewport [data-kind] {border:1px solid #cbd5e1;border-left:4px solid #0d9488;background:white;color:#1e293b;border-radius:10px;box-shadow:0 2px 5px #142f5010;padding:10px 15px;transition:box-shadow .15s}
+.flow-viewport [data-kind=approval] {border-left-color:#d97706}
+.flow-viewport [data-kind=review] {border-left-color:#8b5cf6}
+.flow-viewport [data-kind=merge] {border-left-color:#2563eb}
+.flow-viewport [data-kind]:is(:focus,:hover) {box-shadow:0 0 0 2px #489fdf66}
+.flow-viewport [data-kind]>span:first-child {font-size:13px}
+.flow-viewport [data-kind]>span:last-child {right:12px;opacity:.75}
+.flow-port {position:absolute;z-index:12;display:grid;place-items:center;width:24px;height:24px;touch-action:none;cursor:crosshair}
+.flow-port span {width:12px;height:12px;border-radius:50%;border:2px solid #64748b;background:#fff}
+.flow-out span {background:#0f766e;border-color:white;box-shadow:0 0 0 1px #0f766e}
+.flow-port:is(:focus-visible,:hover,[aria-pressed=true]) span {background:#2563eb;border-color:white;box-shadow:0 0 0 3px #93c5fd;transform:scale(1.2)}
+@media(max-width:1023px){
+ .work-desk {height:100dvh;min-height:0;overflow:hidden}
+ .work-desk>div.grid.grid-cols-1 {flex:1;min-height:0}
+ .work-desk>div.grid.grid-cols-1>section {min-height:0}
+ .flow-viewport {height:54dvh}
+ .flow-editor>div:first-child>div {margin-left:0}
+}
+
 @layer components {
   .am-shell {
     background:

@@ -1,6 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai'
 
 export type ProvidersEnv = {
+  AI?: Ai
   DEEPSEEK_API_KEY?: string
   DEEPSEEK_BASE_URL?: string
   OPENAI_API_KEY?: string
@@ -26,7 +27,7 @@ const cachedProvidersByKey = new Map<
 
 function readEnv(env: ProvidersEnv, key: keyof ProvidersEnv & string): string | undefined {
   const fromEnv = env[key]
-  if (fromEnv) return fromEnv
+  if (typeof fromEnv === "string" && fromEnv) return fromEnv
   const processEnv = typeof process !== 'undefined' ? process.env : undefined
   return processEnv?.[key]
 }
@@ -49,11 +50,13 @@ function requireEnv(env: ProvidersEnv, key: keyof ProvidersEnv & string): string
 }
 
 export function checkProviderConfiguration(env: ProvidersEnv): {
+  cloudflare: { configured: boolean }
   deepseek: { configured: boolean; error?: string }
   volcengine: { configured: boolean; error?: string }
   openai: { configured: boolean; error?: string }
 } {
   return {
+    cloudflare: { configured: typeof env.AI?.run === "function" },
     deepseek: {
       configured: !!readEnv(env, 'DEEPSEEK_API_KEY'),
       error: readEnv(env, 'DEEPSEEK_API_KEY') ? undefined : 'DeepSeek API Key 未配置',

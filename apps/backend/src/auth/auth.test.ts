@@ -77,3 +77,14 @@ describe("authentication", () => {
     await expect(authenticateInternalToken(token, env, "wrong-audience")).rejects.toMatchObject({ status: 401 });
   });
 });
+
+test("guest workspaces are stable, isolated, and cannot be claimed with a user ID",async()=>{
+  const guest=(value:string)=>authenticateUser(new Request("https://test",{headers:{Authorization:"Bearer "+value}}),{AUTH_MODE:"guest"});
+  const a="guest_"+"a".repeat(43);
+  const owner=await guest(a);
+  expect(await guest(a)).toEqual(owner);
+  expect((await guest("guest_"+"b".repeat(43))).organizationId).not.toBe(owner.organizationId);
+  expect(JSON.stringify(owner)).not.toContain(a);
+  await expect(guest(owner.userId)).rejects.toThrow();
+  await expect(guest("")).rejects.toThrow();
+});

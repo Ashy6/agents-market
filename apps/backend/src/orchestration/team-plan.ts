@@ -1,89 +1,77 @@
 import type { Env } from "../api";
 import type { UserAuthContext } from "../auth";
-import { createAgent, listAgents, type AgentConfig } from "../data/agents";
-import { scoreAgentForRole } from "./assignments";
+import { createAgent, listAgents } from "../data/agents";
+import { enabled } from "../lib/ai/availability";
+import { MODEL_LIST } from "../data/list";
+import { handleGateway } from "../gateway";
+import { buildPlan, classify, roles, type Scenario } from "./planner";
+import { getModelPrice, estimateCostMicrousd, microusdToUsd } from "../billing/pricing";
 
-const ROLE_DEFINITIONS = [
-  { role: "product-manager", name: "产品经理 Agent", prompt: "负责澄清目标、边界、用户故事、验收标准并产出结构化 PRD。" },
-  { role: "tech-lead", name: "技术负责人 Agent", prompt: "负责架构、技术选型、接口契约、风险控制，并协调前后端实现。" },
-  { role: "independent-reviewer", name: "独立审查 Agent", prompt: "作为独立第三方进行方案与交付轮询审查，明确问题、证据、严重度和是否通过。" },
-  { role: "frontend-engineer", name: "前端工程师 Agent", prompt: "负责前端架构、交互实现、可访问性、状态管理和前端测试。" },
-  { role: "backend-engineer", name: "后端工程师 Agent", prompt: "负责 API、数据模型、并发一致性、安全、可观测性和后端测试。" },
-  { role: "qa-engineer", name: "测试工程师 Agent", prompt: "负责测试策略、集成测试、回归测试、缺陷复现和发布质量门禁。" },
-] as const;
-
-type TeamPlanRequest = {
-  requirement?: unknown;
-  createMissing?: unknown;
-  modelId?: unknown;
-};
-
-function response(body: unknown, status = 200): Response {
-  return Response.json(body, { status });
+async function interpret(goal:string, model:string, env:Env) {
+  const fallback = {scenario:classify(goal), brief:goal, mode:"rules"};
+  if (!model || !env.GATEWAY_BOOTSTRAP_KEY) return fallback;
+  try {
+    const result = await handleGateway(new Request("https://internal/v1/chat/completions",{
+      method:"POST", headers:{authorization:"Bearer "+env.GATEWAY_BOOTSTRAP_KEY,"content-type":"application/json"},
+      body:JSON.stringify({model,max_tokens:400,messages:[
+        {role:"system",content:"只输出 JSON，scenario 取 software、education、writing、research 之一，brief 用中文概括目标、交付物、验收标准和待确认问题，不虚构。"},
+        {role:"user",content:goal}
+      ]})
+    }),env,"/v1/chat/completions");
+    const data = await result.json<{choices?:{message:{content:string}}[]}>();
+    const parsed = JSON.parse(data.choices?.[0]?.message.content ?? "");
+    if (["software","education","writing","research"].includes(parsed.scenario) &&
+      typeof parsed.brief==="string" && parsed.brief.trim()) {
+      return {scenario:parsed.scenario as Scenario,brief:parsed.brief.slice(0,1200),mode:"model"};
+    }
+  } catch { /* A planning outage must not prevent a draft. */ }
+  return fallback;
 }
 
-function marker(role: string): string {
-  return `角色标识：${role}`;
-}
-
-export async function planAgentTeam(
-  request: Request,
-  env: Env,
-  auth: UserAuthContext,
-): Promise<Response> {
-  let body: TeamPlanRequest;
-  try { body = await request.json() as TeamPlanRequest; } catch {
-    return response({ error: "Request body must be valid JSON" }, 400);
+export async function planAgentTeam(request:Request, env:Env, auth:UserAuthContext):Promise<Response>{
+  const body = await request.json<Record<string,unknown>>().catch(()=>null);
+  const goal = typeof body?.requirement==="string"?body.requirement.trim():"";
+  const tokens=Number(body?.tokenBudget??100000), usd=Number(body?.costBudgetUsd??10);
+  const fail=(error:string,status=400)=>Response.json({error},{status});
+  if (!goal || goal.length>20000 || !Number.isInteger(tokens) || tokens<1 || tokens>1e9 ||
+      !Number.isFinite(usd) || usd<0.01 || usd>1e6) return fail("请检查需求、Token 和费用上限");
+  const commit=body?.createMissing===true;
+  const available = (env.VERIFIED_TEXT_MODELS??"").split(",").map(x=>x.trim()).filter(id=>
+    MODEL_LIST.some(m=>m.modelId===id && enabled(env,id) &&
+      env.AUTO_AGENT_ALLOWED_PROVIDERS?.split(",").map(x=>x.trim()).includes(m.provider) &&
+      (!env.AUTO_CHAT_ALLOWED_MODELS || env.AUTO_CHAT_ALLOWED_MODELS.split(",").map(x=>x.trim()).includes(id))));
+  const model = typeof body?.modelId==="string" && body.modelId ? body.modelId : available[0]??"";
+  if(model && !available.includes(model)) return fail("所选模型未启用，请刷新后重新选择",409);
+  const scenario=body?.scenario;
+  if (commit && auth.organizationRole==="viewer") return fail("无权组队",403);
+  if (commit && !model) return fail("暂无可执行模型，可先编辑草稿",409);
+  const analysis = commit && typeof scenario==="string" && ["software","education","writing","research"].includes(scenario)
+    ? {scenario:scenario as Scenario,mode:"confirmed",brief:goal}
+    : await interpret(goal,model,env);
+  let workflow;
+  try { workflow=buildPlan(goal,analysis.scenario); } catch {return fail("请至少选择一项交付内容");}
+  if (env.AUTO_AGENT_EXECUTION === "enabled") workflow=buildPlan("软件开发","software");
+  const keys=[...new Set(workflow.nodes.map(n=>n.agentRole).filter(r=>r!=="owner"))] as (keyof typeof roles)[];
+  const existing=await listAgents(env,{organizationId:auth.organizationId});
+  const proposed=keys.map(role=>({role,name:roles[role],agent:existing.find(a=>a.modelId===model && a.systemPrompt.startsWith("角色标识："+role+"\n"))??null,created:false}));
+  const calls=workflow.nodes.filter(n=>n.kind!=="approval" && !(n.key==="delivery" && n.dependencies.includes("integration"))).length;
+  const price=model?getModelPrice(model,env):null;
+  const estimate={tokens:calls*3000,usd:price?microusdToUsd(estimateCostMicrousd(price,calls*2000,calls*1000)):null};
+  const signature=JSON.stringify([goal,tokens,usd,model,workflow,estimate,proposed.map(p=>p.agent?.id)]);
+  const confirmation=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(signature)))).join("-");
+  if(commit && body?.confirmation!==confirmation) return fail("团队或预算已变化，请重新预览",409);
+  if (commit && (estimate.usd===null || estimate.tokens>tokens || estimate.usd>usd)) return fail("报价缺失或预计用量超过预算，请重新规划",422);
+  if(commit) for(const item of proposed){
+    if(item.agent) continue;
+    item.agent=await createAgent({modelId:model,name:item.name+" Agent",temperature:0.2,
+      systemPrompt:"角色标识："+item.role+"\n你是"+item.name+"。基于已批准的输入执行当前节点，列出交付内容及验收依据，禁止虚构执行结果。"},
+      env,{organizationId:auth.organizationId,userId:auth.userId});
+    item.created=true;
   }
-  const requirement = typeof body.requirement === "string" ? body.requirement.trim() : "";
-  if (!requirement) return response({ error: "requirement is required" }, 400);
-  if (requirement.length > 20_000) return response({ error: "requirement is too long" }, 413);
-  const createMissing = body.createMissing === true;
-  if (createMissing && auth.organizationRole === "viewer") {
-    return response({ error: "Viewer role cannot create missing Agents" }, 403);
-  }
-  const modelId = typeof body.modelId === "string" && body.modelId.trim()
-    ? body.modelId.trim()
-    : "gpt-4o-mini";
-  let agents = await listAgents(env, { organizationId: auth.organizationId });
-  const used = new Set<string>();
-  const roles: Array<{ role: string; agent: AgentConfig; created: boolean }> = [];
-
-  for (const definition of ROLE_DEFINITIONS) {
-    let agent = agents.find((candidate) =>
-      !used.has(candidate.id) && candidate.systemPrompt.includes(marker(definition.role))
-    );
-    let created = false;
-    if (!agent && createMissing) {
-      agent = await createAgent({
-        name: definition.name,
-        modelId,
-        systemPrompt: `${marker(definition.role)}\n${definition.prompt}\n你必须基于上游已确认制品工作；发现冲突时停止并提交打回理由，不得静默改写上游决策。`,
-        temperature: definition.role === "independent-reviewer" ? 0.1 : 0.3,
-      }, env, { organizationId: auth.organizationId, userId: auth.userId });
-      agents = [agent, ...agents];
-      created = true;
-    }
-    if (!agent) {
-      agent = [...agents]
-        .filter((candidate) => !used.has(candidate.id))
-        .sort((left, right) => scoreAgentForRole(right, definition.role) - scoreAgentForRole(left, definition.role))[0]
-        ?? agents[0];
-    }
-    if (!agent) return response({ error: "No Agent or model is available for team planning" }, 409);
-    used.add(agent.id);
-    roles.push({ role: definition.role, agent, created });
-  }
-
-  return response({
-    requirement,
-    roles,
-    agentIds: roles.map((item) => item.agent.id),
-    summary: {
-      childAgentCount: roles.length,
-      createdCount: roles.filter((item) => item.created).length,
-      reusedCount: roles.filter((item) => !item.created).length,
-      categories: [...new Set(roles.map((item) => item.agent.category))],
-    },
-  }, createMissing ? 201 : 200);
+  const agentIds=proposed.flatMap(p=>p.agent?[p.agent.id]:[]);
+  return Response.json({executionEnabled:env.AUTO_AGENT_EXECUTION==="enabled",requirement:goal,workflow,analysis,confirmation,model,roles:proposed,agentIds,
+    estimate,
+    summary:{childAgentCount:keys.length,createdCount:proposed.filter(p=>p.created).length,
+      reusedCount:proposed.filter(p=>p.agent&&!p.created).length,categories:[...new Set(proposed.map(p=>p.agent?.category).filter(Boolean))]}},
+    {status:commit?201:200});
 }

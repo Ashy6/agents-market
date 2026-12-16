@@ -30,6 +30,7 @@ export function getModel(modelId: string, env: RegistryEnv) {
     );
   }
 
+  if(modelItem.provider==="cloudflare") throw new Error("Workers AI requires budgeted gateway execution");
   const { deepseek, openai, volcengine } = getProviders(env);
 
   if (modelItem.provider === "openai") {

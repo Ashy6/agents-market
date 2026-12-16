@@ -8,6 +8,10 @@ export type ModelPrice = {
 };
 
 const CATALOG: Record<string, Omit<ModelPrice, "source">> = {
+  "gpt-5.4-mini": {inputUsdPerMillion:0.75, outputUsdPerMillion:4.5, currency:"USD"},
+  // Peak uncached price for conservative reservation.
+  "deepseek-flash": {inputUsdPerMillion:0.3, outputUsdPerMillion:1.2, currency:"USD"},
+  "cf-llama-31-fast": { inputUsdPerMillion: 0.045, outputUsdPerMillion: 0.384, currency:"USD" },
   "gpt-4o": { inputUsdPerMillion: 2.5, outputUsdPerMillion: 10, currency: "USD" },
   "gpt-4o-mini": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, currency: "USD" },
   // 火山方舟公布的旧版 DeepSeek V3/R1 按量价分别为 2/8、4/16 元人民币/M token。

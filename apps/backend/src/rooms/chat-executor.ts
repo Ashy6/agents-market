@@ -247,9 +247,9 @@ export async function executeRoomAgentTurn(
   const rows = await env.DB.prepare(
     `SELECT id, sender_type AS senderType, sender_id AS senderId,
             content_json AS contentJson, created_at AS createdAt
-       FROM chat_messages WHERE room_id = ?1 AND created_at <= (
-         SELECT created_at FROM chat_messages WHERE id = ?2 AND room_id = ?1
-       ) ORDER BY created_at DESC LIMIT ?3`,
+       FROM chat_messages WHERE room_id = ?1 AND (reply_to_id = ?2 OR sequence_no <= (
+         SELECT sequence_no FROM chat_messages WHERE id = ?2 AND room_id = ?1
+       )) ORDER BY sequence_no DESC LIMIT ?3`,
   ).bind(input.roomId, input.messageId, policy.historyLimit).all<ChatRow>();
   const history = [...rows.results].reverse();
   const messages = buildRoomChatMessages(agent.systemPrompt, agent.id, agent.name, history);
@@ -298,6 +298,7 @@ export async function executeRoomAgentTurn(
       {
         source: "chat",
         roomId: input.roomId,
+        organizationId: scope.organizationId,
         agentId: input.agentId,
         executionAttemptId,
       },

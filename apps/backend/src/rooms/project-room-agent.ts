@@ -1,3 +1,6 @@
+import {listAgents} from "../data/agents";
+import {enabled} from "../lib/ai/availability";
+import { consumePublicMessageRateLimit } from "../security/public-rate-limit";
 import { Agent, type Connection, type ConnectionContext, type WSMessage } from "agents";
 import type { Env } from "../api";
 import { issueInternalToken } from "../auth";
@@ -18,6 +21,7 @@ import {
 } from "./turn-router";
 
 type RoomConnectionState = {
+  clientAddress?: string;
   userId: string;
   organizationId: string;
   role: "owner" | "admin" | "member" | "viewer";
@@ -236,10 +240,18 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
     ) {
       throw new Error("Invalid room message");
     }
+    let members=this.state.members;
+    if(this.env.DB && getRoomChatPolicy(this.env).enabled){
+      const scope=await this.env.DB.prepare("SELECT p.organization_id AS org FROM project_rooms r JOIN projects p ON p.id=r.project_id WHERE r.id=?1").bind(this.name).first<{org:string}>();
+      if(!scope)throw new Error("群聊不存在");
+      const available=new Set((await listAgents(this.env,{organizationId:scope.org})).filter(a=>enabled(this.env,a.modelId)).map(a=>a.id));
+      members=this.state.members.filter(m=>available.has(m.agentId));
+      if(!members.some(m=>m.active))throw new Error("群内没有可用智能体，请在成员设置中添加并同步");
+    }
     const plan = createAgentTurnPlan({
       messageId: message.messageId,
       mentions: message.mentions,
-      members: this.state.members,
+      members,
     });
     const chatPolicy = getRoomChatPolicy(this.env);
     const configuredAgentLimit = Number(this.env.PUBLIC_MAX_AGENTS_PER_MESSAGE);
@@ -291,7 +303,7 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
     if (automationEnabled) {
       this.setState({
         ...this.state,
-        ...enqueueAgentTurn({ activeTurnPlan: this.state.activeTurnPlan, pendingTurnPlans: pending }, plan),
+        ...enqueueAgentTurn({ activeTurnPlan: this.state.activeTurnPlan, pendingTurnPlans: this.state.pendingTurnPlans ?? [] }, plan),
       });
     }
     this.broadcast(JSON.stringify({
@@ -318,7 +330,7 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
     const organizationId = context.request.headers.get("x-agents-market-organization-id");
     const role = context.request.headers.get("x-agents-market-role") as RoomConnectionState["role"] | null;
     if (!userId || !organizationId || !role) throw new Error("Authenticated room context is missing");
-    connection.setState({ userId, organizationId, role });
+    connection.setState({ userId, organizationId, role, clientAddress: context.request.headers.get("CF-Connecting-IP") ?? "unknown" });
     connection.send(JSON.stringify({ type: "room.state", roomId: this.name, state: this.state }));
   }
 
@@ -335,7 +347,13 @@ export class ProjectRoomAgent extends Agent<Env, ProjectRoomState> {
       return;
     }
     try {
-      const result = await this.submitUserMessage(message, connection.state?.userId ?? "unknown");
+      const identity=connection.state;
+      if (!identity?.userId || identity.role==="viewer") throw new Error("没有发言权限");
+      const limit=await consumePublicMessageRateLimit(new Request("https://internal/room",{
+        headers:{"CF-Connecting-IP":identity.clientAddress || "unknown"}
+      }),this.env);
+      if(!limit.allowed) throw new Error(limit.window==="minute"?"发送过于频繁，请稍后重试":"今日群聊额度已用完");
+      const result = await this.submitUserMessage(message, identity.userId);
       if (!result.accepted) {
         connection.send(JSON.stringify({ type: "room.message-duplicate", messageId: message.messageId }));
       }

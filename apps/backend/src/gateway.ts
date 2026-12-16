@@ -1,3 +1,4 @@
+import { enabled } from "./lib/ai/availability";
 import { generateText, type ModelMessage } from "ai";
 import { getCorsHeaders, jsonResponse, type Env } from "./api";
 import { MODEL_LIST, type ModelCatalogItem } from "./data/list";
@@ -341,7 +342,7 @@ function isTextMessage(value: unknown): value is ModelMessage {
 function listGatewayModels(env: Env) {
   const providers = checkProviderConfiguration(env);
   return (MODEL_LIST as readonly ModelCatalogItem[]).filter((item) => {
-    if (item.modelId.startsWith("doubao-seedream-") || !providers[item.provider].configured) {
+    if (!enabled(env,item.modelId) || item.modelId.startsWith("doubao-seedream-") || !providers[item.provider].configured) {
       return false;
     }
     const endpointKey = item.volcengine?.endpointIdEnv;
@@ -518,19 +519,38 @@ export async function handleGateway(
   }
 
   try {
-    const result = await generateText({
+    const result = selectedModel.provider === "cloudflare" ? await (async () => {
+      if (!env.AI) throw new Error("Missing Workers AI binding");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error("inference_timeout")),90_000);
+      });
+      const answer = await Promise.race([env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8-fast", {
+        messages: messages.map(m=>({role:m.role,content:String(m.content)})),
+        max_tokens: Math.min(2048,maxOutputTokens), temperature: temperature ?? 0.2, stream:false,
+      }),deadline]).finally(()=>clearTimeout(timer)) as {response?:string;usage?:{prompt_tokens:number;completion_tokens:number}};
+      if (!answer.response?.trim()) throw new Error("Empty model response");
+      const inputTokens = answer.usage?.prompt_tokens ?? estimatedInputTokens;
+      const outputTokens = answer.usage?.completion_tokens ?? estimateTextTokens(answer.response);
+      return {text:answer.response,finishReason:"stop",usage:{inputTokens,outputTokens,totalTokens:inputTokens+outputTokens}};
+    })() : await generateText({
       model: getModel(modelId, env),
       messages: messages.map(({ role, content }) => ({ role, content }) as ModelMessage),
-      temperature,
+      ...(selectedModel.provider === "openai" && modelId.startsWith("gpt-5") ? {} : { temperature }),
       maxOutputTokens,
       maxRetries: 0,
       timeout: 60_000,
       abortSignal: request.signal,
     });
     const { inputTokens, outputTokens, totalTokens } = result.usage;
+    const details = result.usage as {inputTokenDetails?:{cacheReadTokens?:number};outputTokenDetails?:{reasoningTokens?:number};raw?:Record<string,unknown>};
+    const bounded = (n:unknown,limit=0)=> typeof n==="number" && Number.isSafeInteger(n) && n>=0 ? Math.min(n,limit) : 0;
+    const cached = bounded(details.inputTokenDetails?.cacheReadTokens ?? details.raw?.prompt_cache_hit_tokens,inputTokens);
+    const reasoning = bounded(details.outputTokenDetails?.reasoningTokens,outputTokens);
     const usage = inputTokens !== undefined && outputTokens !== undefined
       ? {
           prompt_tokens: inputTokens,
+          cached_input_tokens: cached, reasoning_tokens: reasoning,
           completion_tokens: outputTokens,
           total_tokens: totalTokens ?? inputTokens + outputTokens,
           estimated_cost_usd: microusdToUsd(estimateCostMicrousd(price, inputTokens, outputTokens)),
@@ -542,8 +562,8 @@ export async function handleGateway(
         `INSERT INTO gateway_usage_events
           (id, request_id, model_id, provider, input_tokens, output_tokens, total_tokens,
            estimated_cost_microusd, created_at, source, workflow_run_id, node_run_id,
-           room_id, agent_id, execution_attempt_id, project_id, organization_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+           room_id, agent_id, execution_attempt_id, project_id, organization_id, cached_input_tokens, reasoning_tokens)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(request_id) DO NOTHING`,
       ).bind(
         crypto.randomUUID(), requestId, modelId, selectedModel.provider,
@@ -557,7 +577,7 @@ export async function handleGateway(
         resolvedContext?.agentId ?? null,
         resolvedContext?.executionAttemptId ?? null,
         resolvedContext?.projectId ?? null,
-        resolvedContext?.organizationId ?? null,
+        resolvedContext?.organizationId ?? null, cached, reasoning,
       ).run();
     }
 

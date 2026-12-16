@@ -57,10 +57,11 @@ async function consumeWindow(
 export async function consumePublicMessageRateLimit(
   request: Request,
   env: Env,
+  scope: "message" | "recommend" = "message",
 ): Promise<PublicRateLimitResult> {
   const minuteLimit = positiveInteger(env.PUBLIC_MESSAGES_PER_MINUTE, 10);
   const dayLimit = positiveInteger(env.PUBLIC_MESSAGES_PER_DAY, 100);
-  if (env.AUTH_MODE !== "disabled") {
+  if (env.AUTH_MODE !== "disabled" && env.AUTH_MODE !== "guest") {
     return { allowed: true, retryAfterSeconds: 0, limit: minuteLimit, window: "minute" };
   }
   if (!env.DB) {
@@ -69,7 +70,7 @@ export async function consumePublicMessageRateLimit(
   const clientAddress = request.headers.get("CF-Connecting-IP")
     || request.headers.get("X-Forwarded-For")?.split(",", 1)[0]?.trim()
     || "unknown";
-  const scopeKey = `message:${await digest(clientAddress)}`;
+  const scopeKey = `${scope}:${await digest(clientAddress)}`;
   const now = new Date();
   const minute = minuteWindow(now);
   if (!await consumeWindow(env, scopeKey, minute.key, minuteLimit, now.toISOString())) {

@@ -1,23 +1,24 @@
+import { consumePublicMessageRateLimit } from "./security/public-rate-limit";
+import { enabled } from "./lib/ai/availability";
+import { buildPlan } from "./orchestration/planner";
 import {
   convertToModelMessages,
   createUIMessageStream,
   createUIMessageStreamResponse,
   streamText,
-  embed,
 } from "ai";
-import { createOpenAI } from "@ai-sdk/openai";
 import { createAgent, deleteAgent, getAgentById, listAgents, updateAgent } from "./data/agents";
 import { MODEL_LIST, modelList } from "./data/list";
 import { getModel, type RegistryEnv } from "./lib/ai/registry";
 import { checkProviderConfiguration } from "./lib/ai/providers";
 import type { ChatRequestBody } from "./types/chat";
-import agentsVectorStore from "./data/agents-vector-store.json";
-import { SOFTWARE_DEVELOPMENT_WORKFLOW } from "./orchestration/software-development";
+
 import type { AuthEnv, UserAuthContext } from "./auth";
 import type { ProjectRoomAgent } from "./rooms/project-room-agent";
 import type { ProjectWorkflowParams } from "./workflows/project-workflow";
 
 export type Env = RegistryEnv & AuthEnv & {
+  VERIFIED_TEXT_MODELS?: string;
   DB?: D1Database;
   ProjectRoomAgent?: DurableObjectNamespace<ProjectRoomAgent>;
   PROJECT_WORKFLOW?: Workflow<ProjectWorkflowParams>;
@@ -128,7 +129,7 @@ export async function handleAgents(
 ): Promise<Response> {
   const corsHeaders = getCorsHeaders(request, env);
 
-  const items: AgentListItem[] = (await listAgents(env, { organizationId: auth?.organizationId })).map((a) => ({
+  const items: AgentListItem[] = (await listAgents(env, { organizationId: auth?.organizationId })).filter(a=>enabled(env,a.modelId)).map((a) => ({
     id: a.id,
     modelId: a.modelId,
     name: a.name,
@@ -147,7 +148,7 @@ export async function handleModels(
   env: Env
 ): Promise<Response> {
   const corsHeaders = getCorsHeaders(request, env);
-  const payload: ModelListResponseBody = { items: modelList };
+  const payload: ModelListResponseBody = { items: modelList.filter(m=>enabled(env,m.modelId)).map(m=>({...m,planning:!!env.AUTO_AGENT_ALLOWED_PROVIDERS?.split(",").map(x=>x.trim()).includes(m.provider)&&(!env.AUTO_CHAT_ALLOWED_MODELS||env.AUTO_CHAT_ALLOWED_MODELS.split(",").map(x=>x.trim()).includes(m.modelId))})) };
   return jsonResponse(payload, { status: 200, headers: corsHeaders });
 }
 
@@ -156,7 +157,7 @@ export function handleSoftwareDevelopmentWorkflowTemplate(
   env: Env,
 ): Response {
   return jsonResponse(
-    { workflow: SOFTWARE_DEVELOPMENT_WORKFLOW },
+    { workflow: buildPlan("软件开发","software") },
     { status: 200, headers: getCorsHeaders(request, env) },
   );
 }
@@ -179,6 +180,7 @@ export async function handleCreateAgent(
   }
 
   try {
+    if (!enabled(env,body.modelId)) throw new Error("该模型未通过可用性验证");
     const created = await createAgent({
       name: body.name,
       modelId: body.modelId,
@@ -216,6 +218,7 @@ export async function handleUpdateAgent(
     return jsonResponse({ error: "Invalid JSON body" }, { status: 400, headers: corsHeaders });
   }
   try {
+    if (!enabled(env,body.modelId)) throw new Error("该模型未通过可用性验证");
     const updated = await updateAgent(agentId, body, env, {
       organizationId: auth.organizationId,
       userId: auth.userId,
@@ -256,20 +259,22 @@ export async function handleHealthcheck(
 
     // Get available models for each provider
     const deepseekModels = providerStatus.deepseek.configured
-      ? MODEL_LIST.filter((m) => m.provider === "deepseek").map((m) => m.modelId)
+      ? MODEL_LIST.filter((m) => enabled(env,m.modelId) && m.provider === "deepseek").map((m) => m.modelId)
       : [];
 
     const volcengineModels = providerStatus.volcengine.configured
-      ? MODEL_LIST.filter((m) => m.provider === "volcengine").map((m) => m.modelId)
+      ? MODEL_LIST.filter((m) => enabled(env,m.modelId) && m.provider === "volcengine").map((m) => m.modelId)
       : [];
 
     const openaiModels = providerStatus.openai.configured
-      ? MODEL_LIST.filter((m) => m.provider === "openai").map((m) => m.modelId)
+      ? MODEL_LIST.filter((m) => enabled(env,m.modelId) && m.provider === "openai").map((m) => m.modelId)
       : [];
 
     const payload = {
       status: "ok" as const,
+      textModelsEnabled: MODEL_LIST.some(m=>enabled(env,m.modelId)),
       providers: {
+        cloudflare: {configured:!!env.AI,models:MODEL_LIST.filter(m=>m.provider==="cloudflare"&&enabled(env,m.modelId)).map(m=>m.modelId)},
         deepseek: {
           configured: providerStatus.deepseek.configured,
           models: deepseekModels,
@@ -346,86 +351,42 @@ export async function handleAgentRecommend(
     );
   }
 
-  const query = body?.query?.trim();
-  if (!query) {
-    return jsonResponse(
-      { error: "query 不能为空" },
-      { status: 400, headers: corsHeaders }
-    );
+  const query = typeof body?.query === "string" ? body.query.trim().toLowerCase() : "";
+  if (!query || query.length > 500) {
+    return jsonResponse({error:"需求应为 1 到 500 个字符"}, {status:400,headers:corsHeaders});
   }
-
-  if (!env.OPENAI_API_KEY) {
-    return jsonResponse(
-      { error: "推荐功能需要配置 OPENAI_API_KEY" },
-      { status: 503, headers: corsHeaders }
-    );
+  const topK = typeof body?.topK === "number" ? Math.min(10, Math.max(1, Math.floor(body.topK))) : 3;
+  const agents = (await listAgents(env, {organizationId:auth.organizationId}))
+    .filter(a => enabled(env,a.modelId));
+  const terms = [...new Set(query.match(/[a-z0-9]+/g) ?? [])];
+  for (const match of query.matchAll(/(?=([\u4e00-\u9fff]{2}))/g)) terms.push(match[1]);
+  const candidates = agents.map(agent => {
+    const title = agent.name.toLowerCase();
+    const profile = [title,agent.category,agent.systemPrompt.slice(0,350)].join(" ").toLowerCase();
+    const lexical = terms.reduce((sum,t)=>sum+(title.includes(t)?3:profile.includes(t)?1:0),0);
+    return {agent,profile,lexical,score:lexical/(lexical+3)};
+  }).sort((a,b)=>b.lexical-a.lexical);
+  let mode = "keyword";
+  if (env.AI && candidates.length && (await consumePublicMessageRateLimit(request,env,"recommend")).allowed) {
+    // Bound inference cost. Embed current profiles and query in the same vector space.
+    const pool = candidates.slice(0, 24);
+    try {
+      const result = await env.AI.run("@cf/baai/bge-m3", {text:[query,...pool.map(c=>c.profile)]});
+      const vectors = "data" in result ? result.data : undefined;
+      if (vectors && vectors.length === pool.length+1 && vectors.every(v=>v.length && v.length===vectors[0].length)) {
+        pool.forEach((c,i)=>{ c.score = 0.75*cosineSim(vectors[0],vectors[i+1])+0.25*c.score });
+        candidates.length = pool.length;
+        mode = "semantic";
+      }
+    } catch {
+      console.warn("Agent semantic search unavailable, using keyword matching");
+    }
   }
-
-  const topK = typeof body?.topK === "number" ? Math.max(1, body.topK) : 3;
-
-  const openaiProvider = createOpenAI({ apiKey: env.OPENAI_API_KEY });
-  const { embedding: queryEmbedding } = await embed({
-    model: openaiProvider.embedding("text-embedding-3-small"),
-    value: query,
-  });
-
-  type StoreItem = {
-    embedding: number[];
-    metadata: Record<string, string>;
-  };
-  const localStore = agentsVectorStore as { items: StoreItem[] };
-  const scoreLocalStore = () => localStore.items.map((item) => ({
-    metadata: item.metadata,
-    score: cosineSim(queryEmbedding, item.embedding),
-  }));
-
-  let scored: Array<{ metadata: Record<string, string>; score: number }>;
-  if (env.AGENT_INDEX) {
-    const result = await env.AGENT_INDEX.query(queryEmbedding, {
-      topK: Math.min(50, topK * 4),
-      returnMetadata: "all",
-    });
-    scored = result.matches.length > 0
-      ? result.matches.map((match) => ({
-          metadata: Object.fromEntries(
-            Object.entries(match.metadata ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-          ),
-          score: match.score,
-        }))
-      : scoreLocalStore();
-  } else {
-    scored = scoreLocalStore();
-  }
-
-  const seen = new Set<string>();
-  const top = scored
-    .sort((a, b) => b.score - a.score)
-    .filter((r) => {
-      if (seen.has(r.metadata.agentId)) return false;
-      seen.add(r.metadata.agentId);
-      return true;
-    })
-    .slice(0, topK);
-
-  const allAgents = await listAgents(env, { organizationId: auth.organizationId });
-  const items: AgentRecommendItem[] = top
-    .map((r) => {
-      const found = allAgents.find((a) => a.id === r.metadata.agentId);
-      if (!found) return null;
-      return {
-        agent: {
-          id: found.id,
-          name: found.name,
-          modelId: found.modelId,
-          systemPrompt: found.systemPrompt,
-          temperature: found.temperature,
-        },
-        score: Math.round(r.score * 1000) / 1000,
-      };
-    })
-    .filter((r): r is AgentRecommendItem => r !== null);
-
-  const payload: AgentRecommendResponseBody = { items };
+  const items = candidates.filter(c=>c.score>0)
+    .sort((a,b)=>b.score-a.score).slice(0,topK)
+    .map(({agent,score})=>({agent:{id:agent.id,name:agent.name,modelId:agent.modelId,
+      systemPrompt:agent.systemPrompt,temperature:agent.temperature},score}));
+  const payload = { items, mode };
   return jsonResponse(payload, { status: 200, headers: corsHeaders });
 }
 
@@ -468,6 +429,7 @@ export async function handleChat(
     );
   }
 
+  if (!enabled(env,agent.modelId)) return jsonResponse({error:"当前模型已停用，请选择可用的文本模型"},{status:503,headers:corsHeaders});
   const { modelId, systemPrompt, temperature } = agent;
 
   if (modelId.startsWith("doubao-seedream-")) {
@@ -505,6 +467,30 @@ export async function handleChat(
   const modelMessages = await convertToModelMessages(
     body.messages.map(({ id: _id, ...rest }) => rest)
   );
+
+  if (["cf-llama-31-fast","gpt-5.4-mini","deepseek-flash"].includes(modelId)) {
+    const { handleGateway } = await import("./gateway");
+    const messages = [{role:"system",content:systemPrompt},...modelMessages.slice(-16)
+      .filter(m=>m.role==="user"||m.role==="assistant")
+      .map(m=>({role:m.role,content:typeof m.content==="string"?m.content:m.content.map(p=>p.type==="text"?p.text:"").join("")}))
+      .filter(m=>m.content.trim())];
+    const result=await handleGateway(new Request("https://internal/v1/chat/completions",{
+      method:"POST",headers:{authorization:"Bearer "+(env.GATEWAY_BOOTSTRAP_KEY??""),"content-type":"application/json"},
+      body:JSON.stringify({model:modelId,messages,temperature,max_tokens:800})
+    }),env,"/v1/chat/completions",{source:"chat",organizationId:auth.organizationId,agentId:agent.id});
+    const data=await result.json<{choices?:{message:{content:string}}[];error?:{code:string}}>();
+    const delta=data.choices?.[0]?.message.content;
+    if(!result.ok||!delta) return jsonResponse({error:data.error?.code??"模型未返回文本"},{status:result.ok?502:result.status,headers:corsHeaders});
+    const stream=createUIMessageStream({execute:({writer})=>{
+      const id=crypto.randomUUID();
+      writer.write({type:"start"});
+      writer.write({type:"text-start",id});
+      writer.write({type:"text-delta",id,delta});
+      writer.write({type:"text-end",id});
+      writer.write({type:"finish"});
+    }});
+    return createUIMessageStreamResponse({stream,headers:corsHeaders});
+  }
 
   let model: ReturnType<typeof getModel>;
   try {

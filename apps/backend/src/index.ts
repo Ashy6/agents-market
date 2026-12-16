@@ -1,3 +1,4 @@
+import { consumePublicMessageRateLimit } from "./security/public-rate-limit";
 import { handleGateway } from "./gateway";
 import {
   downloadArtifact,
@@ -134,9 +135,18 @@ const worker = {
       );
     }
 
+    if (env.AUTH_MODE==="guest" && request.method==="POST" &&
+        /\/(execution-token|manual-complete|assignment)$/.test(pathname))
+      return jsonResponse({error:"访客流程锁定已确认的角色和执行版本，不能手工代替 Agent 执行"},{status:403,headers:corsHeaders});
     // 处理 CORS 预检请求（浏览器在跨域 POST/带自定义头时会先发 OPTIONS）
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    if (env.AUTH_MODE === "guest" && request.method === "POST" &&
+        (pathname === "/chat" || pathname.includes("team-plan") || pathname === "/automation/executor/run" || pathname.endsWith("/workflow-runs"))) {
+      const quota=await consumePublicMessageRateLimit(request,env);
+      if (!quota.allowed) return jsonResponse({error:"免费请求次数已达上限，请稍后重试"},{status:429,headers:corsHeaders});
     }
 
     if (pathname.startsWith("/v1/")) {

@@ -16,7 +16,7 @@ const scope = import.meta.env.VITE_OIDC_SCOPE || 'openid profile email'
 const authMode = import.meta.env.VITE_AUTH_MODE || (import.meta.env.DEV ? 'local' : 'oidc')
 
 export function isLocalAuthMode(): boolean {
-  return authMode === 'local'
+  return authMode === 'local' || authMode === 'guest'
 }
 
 export function isOidcConfigured(): boolean {
@@ -46,6 +46,15 @@ export function getAccessToken(): string | null {
 }
 
 export function authHeaders(): Record<string, string> {
+  if (authMode === 'guest') {
+    const key='agents-market.guest.v1'
+    let value=localStorage.getItem(key)
+    if (!value || !/^guest_[A-Za-z0-9_-]{43}$/.test(value)) {
+      value='guest_'+randomValue()
+      localStorage.setItem(key,value)
+    }
+    return {Authorization:'Bearer '+value}
+  }
   const token = getAccessToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
 }

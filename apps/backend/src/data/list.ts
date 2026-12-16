@@ -1,6 +1,9 @@
-export type ProviderId = "deepseek" | "openai" | "volcengine";
+export type ProviderId = "cloudflare" | "deepseek" | "openai" | "volcengine";
 
 export enum ModelIdEnum {
+  OpenAIMini = "gpt-5.4-mini",
+  DeepSeekFlash = "deepseek-flash",
+  CloudflareFast = "cf-llama-31-fast",
   DoubaoPro32k = "doubao-pro-32k",
   DeepSeekR1Math = "deepseek-r1-math",
   DeepSeekR1Code = "deepseek-r1-code",
@@ -41,6 +44,28 @@ export type ModelListItem = {
 };
 
 export const modelList = [
+  {
+    id: 15, modelId: ModelIdEnum.OpenAIMini, provider: "openai",
+    displayName: "OpenAI · GPT-5.4 mini", summary: "需求梳理、文档和代码审查",
+    recommendedFor: ["需求分析", "项目规划", "审查"],
+    capabilities: {streaming:false, tools:false, vision:false, json:true},
+    defaultAgent:{name:"OpenAI 项目助理",systemPrompt:"请用简体中文整理需求和验收依据，标明未确认的内容。",temperature:0.2},
+  },
+  {
+    id: 16, modelId: ModelIdEnum.DeepSeekFlash, provider: "deepseek",
+    displayName: "DeepSeek · Flash", summary: "中文协作与任务拆解",
+    recommendedFor: ["团队协作", "文档起草", "审查"],
+    capabilities: {streaming:false, tools:false, vision:false, json:true},
+    defaultAgent:{name:"DeepSeek 项目助理",systemPrompt:"请用简体中文拆解工作，说明任务依赖和验收条件。",temperature:0.2},
+  },
+  {
+    id: 14, modelId: ModelIdEnum.CloudflareFast, provider: "cloudflare",
+    displayName: "Llama 3.1 8B · Workers AI",
+    summary: "Cloudflare 托管文本模型，适合需求分析、问答和文档起草。",
+    recommendedFor: ["需求分析","文档起草","任务规划"],
+    capabilities: {streaming:false, tools:false, vision:false, json:false},
+    defaultAgent:{name:"项目助理",systemPrompt:"你是项目助理。请用简体中文回答，明确说明需求、约束与待确认事项。",temperature:0.2},
+  },
   {
     id: 1,
     modelId: ModelIdEnum.DoubaoPro32k,
@@ -281,6 +306,9 @@ export type ModelCatalogItem = {
 };
 
 export const MODEL_LIST = [
+  {modelId: ModelIdEnum.OpenAIMini, provider:"openai", model:"gpt-5.4-mini"},
+  {modelId: ModelIdEnum.DeepSeekFlash, provider:"deepseek", deepseek:{defaultModel:"deepseek-flash"}},
+  {modelId:ModelIdEnum.CloudflareFast,provider:"cloudflare",model:"@cf/meta/llama-3.1-8b-instruct-fp8-fast"},
   {
     modelId: ModelIdEnum.DoubaoPro32k,
     provider: "volcengine",
